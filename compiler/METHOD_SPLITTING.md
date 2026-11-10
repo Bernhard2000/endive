@@ -15,8 +15,11 @@ module and `endive.hugeMethodLimit`.
 
 ## Where the code is
 
-- `MethodSplitter`: all of it. `plan` decides how to split one function and returns a `Plan`, or
-  null to leave the function alone. `emit` generates the methods for a `Plan`.
+- `MethodSplitter`: partitioning and chunk emission. `plan` returns a `Plan`, or null to leave
+  the function alone. `emit` generates the methods for a `Plan`.
+- `TrampolineDriverEmitter`: flat and hierarchical typed dispatch. It does not change chunk cuts.
+- `MethodCodeSizes`: reads exact final classfile `Code.code_length`; no size estimate is accepted
+  as proof that a generated split method fits.
 - `Compiler.planMethodSplits`: calls `plan` for every function and prints one `Info:` line per
   split function, unless `InterpreterFallback.SILENT` is set. It runs in the `Compiler`
   constructor, before any class is written.
@@ -138,8 +141,8 @@ Rules:
   shares one transition stub per target chunk.
 - A chunk loads every local it writes as well as those it reads, since a write may happen on one path
   only and the exit stores every written local.
-- The driver checks for interruption on every dispatch, which covers loops between chunks. Back edges
-  inside a chunk keep their usual check.
+- The driver checks for interruption before every executed chunk, including group-local cycles.
+  Back edges inside a chunk keep their usual check. Exceptions propagate through group calls.
 
 Planning (`planTrampoline`, `planTrampolineStarts`):
 
@@ -147,16 +150,66 @@ Planning (`planTrampoline`, `planTrampolineStarts`):
 2. Seed the starts by size: a new chunk begins when the bytecode since the last start exceeds the
    budget (the limit minus an estimate of the chunk overhead).
 3. Repeat until nothing changes. Every branch target in another chunk becomes a start; if it cannot
-   be one, there is no plan. Then each chunk is costed exactly: its bytecode, plus 64 bytes, plus 10
+   be one, there is no plan. Each chunk is estimated from its bytecode, plus 64 bytes, plus 10
    bytes per local loaded or stored. The first chunk over the limit is split at the last possible
    start that fits.
 4. If that fails, retry with budgets 25% and 50% smaller. Give up beyond 4096 chunks.
+
+## Driver sizing and grouped dispatch
+
+Small functions retain a single flat driver. Common frame/memory/instance arguments are loaded
+before the switch; every case calls a chunk and branches to one shared completion check, retaining
+the original typed result on the JVM operand stack. The invalid-PC arm discards those arguments
+and takes the existing default return. Dispatch grouping leaves the chunk/frame ABI and partition
+unchanged.
+
+Before any generated function class is accepted by its collector, the compiler reads the final
+`Code.code_length` of every split root and dispatch helper, after ASM has resolved switch
+padding, constant-pool indices, wide locals and jump widening. Each must fit
+`min(endive.hugeMethodLimit, 48000)` bytes. This includes the real root allocation and parameter-copy
+prologue. The default is 8000 bytes. This property must be a decimal integer of at least 256;
+malformed or smaller values are rejected during compiler initialization. It is static-final, so
+changing it requires a fresh JVM. The 48000-byte cap remains even when the property is raised.
+Chunks are not held to this check: they keep the estimate-based sizing described above, and a
+chunk that ends up over the limit is still compiled, as before (see *Costs and limitations*).
+
+An oversized trampoline root is re-emitted using contiguous groups. Helpers have the same
+`(long[], Memory, Instance) -> original result` signature as chunks. Each group loops locally while
+the PC stays in its range and returns its latest typed result on DONE or a range exit. Its parent
+checks the frame PC before discarding a nonfinal result. The root rejects negative and out-of-range
+PCs before group selection. All calls point down the dispatch tree; guest transitions never call
+another group recursively. The frame is allocated once per Wasm activation, including recursion.
+
+Group fanout starts at a power of two derived from a conservative 16-byte-per-child plus 128-byte
+fixed dispatch allowance, bounded to 2..512. It is a planning bound, not the acceptance test.
+Additional levels bound the root when the 4096-chunk maximum or a lowered budget needs them.
+At minimum fanout 2 the tree has at most 12 dispatch edges. Only a flat overrun enables grouping;
+a flat driver already inside the budget keeps the fast path.
+
+Every root and helper has explicit Wasm-function ownership keyed by emitted class and method,
+independent of method prefixing. A
+group overrun halves fanout down to 2 and retries from fresh temporary class output. There are at
+most nine grouped configurations (512 through 2), plus the initial flat attempt.
+
+If a direct root overruns, exact feedback can replace the direct plan with a trampoline plan. A
+chunk that ASM refuses outright (over the JVM's 64 KiB method limit) can trigger a 25% smaller
+planning budget. There are at most four such replans per function, with no planning budget below
+512 bytes; every replacement plan passes the same exact gate. Accepted plans retain their original
+cuts.
+
+If a grouped root still cannot fit (including a setup prologue too large for the budget), or
+bounded replanning cannot clear a hard ASM refusal, the original function follows FAIL/WARN/SILENT
+interpreter-fallback policy. Failed attempts are never merged into the accepted collector. Valid methods over the configured split
+budget are reported separately from ASM's hard method-size refusal; class constant-pool overflow
+retains its separate class-splitting recovery.
 
 ## Names
 
 Chunk k of a function is the method `chunk<k>_<name>` in the function's `FuncGroup` class, where
 `<name>` is the function's own method name, for example `chunk3_func_42`. The name still ends in
 `_<funcId>`, so `CompilerUtil.extractFuncId` returns the function's id for chunk frames too.
+Grouped dispatch methods are `dispatch<span>_<firstChunk>_<name>` and preserve the same suffix.
+Fallback recovery uses explicit ownership, not suffix parsing.
 
 ## Costs and limitations
 
@@ -165,12 +218,15 @@ Chunk k of a function is the method `chunk<k>_<name>` in the function's `FuncGro
   the loads and stores of the locals the chunk touches.
 - **Stack depth:** a direct split adds one JVM frame for each chunk a call passes through, and a
   trampoline adds one for the driver. Deep recursion overflows the JVM stack sooner.
-- **The driver is not split.** It needs about 28 bytes per chunk, so with more than about 285 chunks
-  it is over 8000 bytes and not JIT-compiled, and with more than about 2300 chunks it is over 64 KB
-  and the function falls back to the interpreter.
-- **Chunk sizes are estimates.** The trampoline estimate leaves out the transition code, so a chunk
-  with many exits, such as one holding a large `br_table`, can end up over the limit and is then not
-  JIT-compiled.
+- **Grouped dispatch:** adds bounded JVM call depth. Only cross-range transitions return to a
+  parent dispatcher; group-local transitions avoid redispatching from the root.
+- **Chunk planning uses estimates.** Transition-heavy chunks may end up over the limit. Such a
+  chunk is still compiled, but HotSpot will not JIT-compile it; the rest of the function is
+  unaffected. Dispatch regrouping does not change chunks. Bounding chunks exactly, for example by
+  splitting a giant switch with many transition stubs, and multi-entry/profile-informed packing
+  remain separate work.
+- **JIT eligibility is not compilation evidence.** Passing the size check establishes the bytecode
+  budget only, not C1/C2 compilation, inlining or a performance improvement.
 - **Not splittable:** functions with reference-typed parameters, results or locals; a long run of
   code with no label in it (such as the synthetic function in `MethodTooLargeTest`); and a single
   `br_table` larger than a chunk (such as CPython's `_PyUnicode_ToNumeric`).
@@ -179,3 +235,8 @@ Chunk k of a function is the method `chunk<k>_<name>` in the function's `FuncGro
 
 To split many more functions and exercise both strategies, lower the limit, for example with
 `-Dendive.hugeMethodLimit=1500`.
+
+For example, in the current native bridge Cranelift function 1873's direct root is 16508 bytes,
+so the exact gate switches it to the trampoline ABI. Its root and dispatch helpers then fit, but
+the transition-heavy chunk 0 is about 14.5 KB. That chunk is accepted, so the bridge's FAIL-mode
+build still succeeds.

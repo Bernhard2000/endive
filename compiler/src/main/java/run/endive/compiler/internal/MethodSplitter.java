@@ -67,14 +67,38 @@ final class MethodSplitter {
     /** How to split one function. */
     static final class Plan {
         final int totalSize;
+        final int chunkLimit;
         final boolean trampoline;
         // index of the first instruction of each chunk
         final int[] starts;
         // trampoline only: operand-stack types each chunk receives through the frame
         final ValType[][] entryStacks;
+        // Zero keeps the flat fast path. On an exact overrun, retry with bounded fanout.
+        int driverCapacity;
 
-        private Plan(int totalSize, boolean trampoline, int[] starts, ValType[][] entryStacks) {
+        boolean retryDriver(String method, String root, int budget) {
+            if (!trampoline) {
+                return false;
+            }
+            if (driverCapacity == 0) {
+                driverCapacity = TrampolineDriverEmitter.capacity(budget);
+                return true;
+            }
+            if (!method.equals(root) && driverCapacity > 2) {
+                driverCapacity /= 2;
+                return true;
+            }
+            return false;
+        }
+
+        private Plan(
+                int totalSize,
+                boolean trampoline,
+                int[] starts,
+                ValType[][] entryStacks,
+                int chunkLimit) {
             this.totalSize = totalSize;
+            this.chunkLimit = chunkLimit;
             this.trampoline = trampoline;
             this.starts = starts;
             this.entryStacks = entryStacks;
@@ -102,6 +126,7 @@ final class MethodSplitter {
     private static final int LOCAL_SYNC_COST = 10;
     private static final int PC_DONE = -1;
 
+    private final int chunkLimit;
     private final Context ctx;
     private final FunctionType type;
     private final FunctionBody body;
@@ -122,6 +147,11 @@ final class MethodSplitter {
     private final Map<Long, Frame<BasicValue>> labelFrames = new HashMap<>();
 
     private MethodSplitter(Context ctx, List<CompilerInstruction> instructions) {
+        this(ctx, instructions, MAX_CHUNK_SIZE);
+    }
+
+    private MethodSplitter(Context ctx, List<CompilerInstruction> instructions, int chunkLimit) {
+        this.chunkLimit = chunkLimit;
         this.ctx = ctx;
         this.type = ctx.getType();
         this.body = ctx.getBody();
@@ -153,6 +183,14 @@ final class MethodSplitter {
 
     /** Returns how to split the function compiled by {@code ctx}, or null to keep it whole. */
     static Plan plan(Context ctx, List<CompilerInstruction> instructions) {
+        return plan(ctx, instructions, MAX_CHUNK_SIZE, true);
+    }
+
+    static Plan plan(
+            Context ctx,
+            List<CompilerInstruction> instructions,
+            int chunkLimit,
+            boolean allowDirect) {
         var type = ctx.getType();
         if (instructions.size() <= MIN_INSTRUCTIONS
                 || hasTooManyParameters(type)
@@ -161,19 +199,20 @@ final class MethodSplitter {
                 || ctx.getBody().localTypes().stream().anyMatch(ValType::isObjectRef)) {
             return null;
         }
-        var splitter = new MethodSplitter(ctx, instructions);
+        var splitter = new MethodSplitter(ctx, instructions, chunkLimit);
         var method = splitter.measure();
         int totalSize = splitter.sizes[instructions.size() - 1];
-        if (totalSize <= MAX_CHUNK_SIZE || !splitter.analyze(method)) {
+        if (totalSize <= chunkLimit || !splitter.analyze(method)) {
             return null;
         }
         var branches = splitter.branches();
         if (branches == null) {
             return null;
         }
-        int[] starts = splitter.canSplitDirect() ? splitter.planDirect(branches) : null;
+        int[] starts =
+                allowDirect && splitter.canSplitDirect() ? splitter.planDirect(branches) : null;
         if (starts != null) {
-            return new Plan(totalSize, false, starts, null);
+            return new Plan(totalSize, false, starts, null, chunkLimit);
         }
         return splitter.planTrampoline(totalSize, branches);
     }
@@ -185,9 +224,11 @@ final class MethodSplitter {
             Context ctx,
             Context frameCtx,
             List<CompilerInstruction> instructions,
-            InstructionAdapter asm) {
+            InstructionAdapter asm,
+            java.util.function.Consumer<String> registerDriver) {
         if (plan.trampoline) {
-            new MethodSplitter(frameCtx, instructions).emitTrampoline(plan, classWriter, ctx, asm);
+            new MethodSplitter(frameCtx, instructions)
+                    .emitTrampoline(plan, classWriter, ctx, asm, registerDriver);
         } else {
             new MethodSplitter(ctx, instructions).emitDirect(plan.starts, classWriter, asm);
         }
@@ -318,14 +359,14 @@ final class MethodSplitter {
         int chunkStartSize = 0;
         int lastCandidate = -1;
         for (int pos : candidates) {
-            if (sizes[pos] - chunkStartSize > MAX_CHUNK_SIZE) {
+            if (sizes[pos] - chunkStartSize > chunkLimit) {
                 if (lastCandidate <= chunkStart) {
                     return null;
                 }
                 cuts.add(lastCandidate);
                 chunkStart = lastCandidate;
                 chunkStartSize = sizes[lastCandidate];
-                if (sizes[pos] - chunkStartSize > MAX_CHUNK_SIZE) {
+                if (sizes[pos] - chunkStartSize > chunkLimit) {
                     return null;
                 }
             }
@@ -338,12 +379,12 @@ final class MethodSplitter {
             }
         }
         int totalSize = sizes[sizes.length - 1];
-        if (totalSize - chunkStartSize > MAX_CHUNK_SIZE) {
+        if (totalSize - chunkStartSize > chunkLimit) {
             if (lastCandidate <= chunkStart) {
                 return null;
             }
             cuts.add(lastCandidate);
-            if (totalSize - sizes[lastCandidate] > MAX_CHUNK_SIZE) {
+            if (totalSize - sizes[lastCandidate] > chunkLimit) {
                 return null;
             }
         }
@@ -422,8 +463,7 @@ final class MethodSplitter {
             candidates.subSet(lo + 1, hi + 1).clear();
         }
 
-        int budget =
-                MAX_CHUNK_SIZE - CHUNK_BASE_COST - Math.min(totalLocals, 16) * LOCAL_SYNC_COST * 2;
+        int budget = chunkLimit - CHUNK_BASE_COST - Math.min(totalLocals, 16) * LOCAL_SYNC_COST * 2;
         for (int attempt = 0; attempt < 3; attempt++) {
             int attemptBudget = budget - (budget / 4) * attempt;
             if (attemptBudget < 512) {
@@ -435,7 +475,7 @@ final class MethodSplitter {
                 for (int k = 0; k < starts.length; k++) {
                     entryStacks[k] = stacks.get(starts[k]);
                 }
-                return new Plan(totalSize, true, starts, entryStacks);
+                return new Plan(totalSize, true, starts, entryStacks, chunkLimit);
             }
         }
         return null;
@@ -492,7 +532,7 @@ final class MethodSplitter {
             int oversized = -1;
             for (int k = 0; k < list.size(); k++) {
                 int to = k + 1 < list.size() ? list.get(k + 1) : instructions.size();
-                if (trampolineChunkCost(list.get(k), to) > MAX_CHUNK_SIZE) {
+                if (trampolineChunkCost(list.get(k), to) > chunkLimit) {
                     oversized = k;
                     break;
                 }
@@ -512,7 +552,7 @@ final class MethodSplitter {
             }
             int split = inside.first();
             for (int c : inside) {
-                if (trampolineChunkCost(from, c) > MAX_CHUNK_SIZE) {
+                if (trampolineChunkCost(from, c) > chunkLimit) {
                     break;
                 }
                 split = c;
@@ -703,7 +743,11 @@ final class MethodSplitter {
     }
 
     private void emitTrampoline(
-            Plan plan, ClassVisitor classWriter, Context entryCtx, InstructionAdapter asm) {
+            Plan plan,
+            ClassVisitor classWriter,
+            Context entryCtx,
+            InstructionAdapter asm,
+            java.util.function.Consumer<String> registerDriver) {
         int chunks = plan.starts.length;
         int maxSpill = 0;
         for (ValType[] stack : plan.entryStacks) {
@@ -720,43 +764,16 @@ final class MethodSplitter {
             emitLocalToFrame(asm, frame, i, entryCtx.localSlotIndex(i));
         }
 
-        Label loop = new Label();
-        Label invalidPc = new Label();
-        Label[] cases = new Label[chunks];
-        for (int k = 0; k < chunks; k++) {
-            cases[k] = new Label();
-        }
-        asm.mark(loop);
-        emitInvokeStatic(asm, CHECK_INTERRUPTION);
-        asm.load(frame, LONG_ARRAY_TYPE);
-        asm.iconst(pcIndex);
-        asm.aload(LONG_TYPE);
-        asm.visitInsn(Opcodes.L2I);
-        asm.tableswitch(0, chunks - 1, invalidPc, cases);
-        for (int k = 0; k < chunks; k++) {
-            asm.mark(cases[k]);
-            asm.load(frame, LONG_ARRAY_TYPE);
-            asm.load(entryCtx.memorySlot(), OBJECT_TYPE);
-            asm.load(entryCtx.instanceSlot(), OBJECT_TYPE);
-            asm.invokestatic(chunkClass, chunkName(k), chunkType.toMethodDescriptorString(), false);
-            asm.load(frame, LONG_ARRAY_TYPE);
-            asm.iconst(pcIndex);
-            asm.aload(LONG_TYPE);
-            asm.visitInsn(Opcodes.L2I);
-            asm.iconst(PC_DONE);
-            Label next = new Label();
-            asm.ificmpne(next);
-            asm.areturn(returnType);
-            asm.mark(next);
-            if (returnType.getSize() == 2) {
-                asm.pop2();
-            } else if (returnType.getSize() == 1) {
-                asm.pop();
-            }
-            asm.goTo(loop);
-        }
-        asm.mark(invalidPc);
-        emitDefaultReturn(entryCtx, asm);
+        new TrampolineDriverEmitter(
+                        chunkClass,
+                        funcName,
+                        chunks,
+                        pcIndex,
+                        plan.driverCapacity,
+                        jvmReturnType(type),
+                        a -> emitDefaultReturn(entryCtx, a),
+                        registerDriver)
+                .emit(classWriter, asm, frame, entryCtx.memorySlot(), entryCtx.instanceSlot());
 
         for (int k = 0; k < chunks; k++) {
             int chunk = k;

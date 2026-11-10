@@ -144,7 +144,23 @@ public final class Compiler {
 
     // C2 JIT's HugeMethodLimit (default 8KB) — methods exceeding this get degraded optimization.
     // Dispatch chunks are sized to stay under this limit for full C2 compilation.
-    static final int HUGE_METHOD_LIMIT = Integer.getInteger("endive.hugeMethodLimit", 8000);
+    static final int HUGE_METHOD_LIMIT = hugeMethodLimit();
+
+    private static int hugeMethodLimit() {
+        String value = System.getProperty("endive.hugeMethodLimit", "8000");
+        final int limit;
+        try {
+            limit = Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "endive.hugeMethodLimit must be an integer >= 256", e);
+        }
+        if (limit < 256) {
+            throw new IllegalArgumentException("endive.hugeMethodLimit must be >= 256");
+        }
+        return limit;
+    }
+
     // Estimated upper bound: tableswitch offset (4) + label + invokestatic (~5) + areturn (1) +
     // overhead
     private static final int ESTIMATED_BYTES_PER_DISPATCH_ENTRY = 40;
@@ -181,6 +197,10 @@ public final class Compiler {
     private final boolean moduleHasObjectRefs;
     private final String[] methodNames;
     private final Map<Integer, MethodSplitter.Plan> splitPlans;
+    // Explicit ownership works with arbitrary MethodPrefixers and all generated helper names.
+    private final Map<String, Integer> splitMethodOwners = new HashMap<>();
+    private final Set<String> splitDrivers = new HashSet<>();
+    private final Map<Integer, Integer> splitReplans = new HashMap<>();
     private boolean useBridgeClasses;
     private IntFunction<String> callIndirectClassResolver;
 
@@ -289,6 +309,10 @@ public final class Compiler {
             }
         }
         return -1;
+    }
+
+    private static String splitMethodKey(String owner, String name) {
+        return owner.replace('.', '/') + "." + name;
     }
 
     private Set<Integer> collectCallRefTypeIds() {
@@ -450,10 +474,35 @@ public final class Compiler {
                                                     start, end, internalClassName(this.className)));
                                 });
                 break;
-            } catch (MethodTooLargeException e) {
-                String methodName = e.getMethodName();
-                int funcId = funcIdForMethodName(methodName);
+            } catch (MethodTooLargeException | SplitMethodTooLargeException e) {
+                String methodName =
+                        e instanceof MethodTooLargeException
+                                ? ((MethodTooLargeException) e).getMethodName()
+                                : ((SplitMethodTooLargeException) e).getMethodName();
+                String owner =
+                        e instanceof MethodTooLargeException
+                                ? ((MethodTooLargeException) e).getClassName()
+                                : ((SplitMethodTooLargeException) e).getClassName();
+                String key = splitMethodKey(owner, methodName);
+                int funcId = splitMethodOwners.getOrDefault(key, funcIdForMethodName(methodName));
                 if (funcId >= 0) {
+                    var plan = splitPlans.get(funcId);
+                    if (plan != null
+                            && splitDrivers.contains(key)
+                            && plan.retryDriver(
+                                    methodName,
+                                    methodName(funcId),
+                                    Math.min(HUGE_METHOD_LIMIT, 48000))) {
+                        // loadChunkedClass owns temporary output: none from this attempt escaped.
+                        maxFunctionsPerClass = originalMaxFunctionsPerClass;
+                        continue;
+                    }
+                    if (plan != null
+                            && (!plan.isTrampoline() || !splitDrivers.contains(key))
+                            && replanSplit(funcId, plan)) {
+                        maxFunctionsPerClass = originalMaxFunctionsPerClass;
+                        continue;
+                    }
                     String functionDescription = "WASM function index: " + funcId;
                     if (module.nameSection() != null) {
                         String name = module.nameSection().nameOfFunction(funcId);
@@ -471,10 +520,16 @@ public final class Compiler {
                             break;
                         case FAIL:
                             throw new WasmEngineException(
-                                    "WASM function size exceeds the Java method size limits and"
-                                        + " cannot be compiled to Java bytecode. It can only be run"
-                                        + " in the interpreter. Either reduce the size of the"
-                                        + " function or enable the interpreter fallback mode: "
+                                    (e instanceof SplitMethodTooLargeException
+                                                    ? e.getMessage()
+                                                            + ". WASM function exceeds the split"
+                                                            + " method budget and"
+                                                    : "WASM function size exceeds the Java method"
+                                                            + " size limits and")
+                                            + " cannot be compiled to Java bytecode. It can only be"
+                                            + " run in the interpreter. Either reduce the size of"
+                                            + " the function or enable the interpreter fallback"
+                                            + " mode: "
                                             + functionDescription,
                                     e);
                     }
@@ -490,6 +545,30 @@ public final class Compiler {
         if (!functionTypes.isEmpty()) {
             compileMachineCallClass();
         }
+    }
+
+    // Exact feedback is bounded separately from dispatch regrouping. A direct root can have
+    // many unpriced switch stubs; try the trampoline ABI before shrinking chunk budgets.
+    private boolean replanSplit(int funcId, MethodSplitter.Plan previous) {
+        int attempts = splitReplans.getOrDefault(funcId, 0);
+        if (attempts >= 4) {
+            return false;
+        }
+        int budget = previous.isTrampoline() ? previous.chunkLimit * 3 / 4 : previous.chunkLimit;
+        if (budget < 512) {
+            return false;
+        }
+        splitReplans.put(funcId, attempts + 1);
+        var type = functionTypes.get(funcId);
+        var body = module.codeSection().getFunctionBody(funcId - functionImports);
+        var analysis = analyzer.analyze(funcId);
+        var ctx = newContext(funcId, type, body, analysis, "measure", false);
+        var next = MethodSplitter.plan(ctx, analysis.instructions(), budget, false);
+        if (next == null) {
+            return false;
+        }
+        splitPlans.put(funcId, next);
+        return true;
     }
 
     private void compileCallIndirectBridgeClasses() {
@@ -1260,7 +1339,23 @@ public final class Compiler {
                 getInternalName(Object.class),
                 null);
         consumer.accept(classWriter);
-        collector.put(name, binaryWriter.toByteArray());
+        byte[] bytes = binaryWriter.toByteArray();
+        // Check the final class, not an estimate or an independently emitted proxy class.
+        // Only split roots and dispatch helpers are held to the budget: chunks keep today's
+        // estimate-based sizing, so an oversized chunk stays compiled rather than failing.
+        if (!splitMethodOwners.isEmpty()) {
+            for (var entry : MethodCodeSizes.read(bytes).entrySet()) {
+                String key = splitMethodKey(name, entry.getKey());
+                Integer owner = splitMethodOwners.get(key);
+                if (owner != null
+                        && !interpretedFunctions.contains(owner)
+                        && (splitDrivers.contains(key) || entry.getKey().equals(methodName(owner)))
+                        && entry.getValue() > Math.min(HUGE_METHOD_LIMIT, 48000)) {
+                    throw new SplitMethodTooLargeException(name, entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        collector.put(name, bytes);
     }
 
     private Consumer<InstructionAdapter> compileMachineCallDispatch(int maxMachineCallMethods) {
@@ -2072,7 +2167,33 @@ public final class Compiler {
         var splitPlan = splitPlans.get(funcId);
         if (splitPlan != null) {
             var frameCtx = newContext(funcId, type, body, analysis, internalClassName, true);
-            MethodSplitter.emit(splitPlan, classWriter, ctx, frameCtx, instructions, asm);
+            String owner = ctx.classNameForFuncGroup(ctx.internalClassName(), funcId);
+            splitMethodOwners.put(splitMethodKey(owner, methodName(funcId)), funcId);
+            if (splitPlan.isTrampoline()) {
+                splitDrivers.add(splitMethodKey(owner, methodName(funcId)));
+            }
+            ClassVisitor ownedWriter =
+                    new ClassVisitor(Opcodes.ASM9, classWriter) {
+                        @Override
+                        public org.objectweb.asm.MethodVisitor visitMethod(
+                                int access,
+                                String name,
+                                String descriptor,
+                                String signature,
+                                String[] exceptions) {
+                            splitMethodOwners.put(splitMethodKey(owner, name), funcId);
+                            return super.visitMethod(
+                                    access, name, descriptor, signature, exceptions);
+                        }
+                    };
+            MethodSplitter.emit(
+                    splitPlan,
+                    ownedWriter,
+                    ctx,
+                    frameCtx,
+                    instructions,
+                    asm,
+                    name -> splitDrivers.add(splitMethodKey(owner, name)));
             return;
         }
 
