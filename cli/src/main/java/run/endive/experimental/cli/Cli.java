@@ -4,8 +4,13 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.logging.LogManager;
 import picocli.CommandLine;
+import run.endive.compiler.ExecutionProfile;
+import run.endive.compiler.MachineFactoryCompiler;
+import run.endive.compiler.MethodSplittingOptions;
+import run.endive.compiler.ProfileCollector;
 import run.endive.runtime.ImportValues;
 import run.endive.runtime.Instance;
 import run.endive.wasi.WasiOptions;
@@ -44,6 +49,28 @@ public class Cli implements Runnable {
             defaultValue = "INFO")
     String logLevel; // this should be an enum
 
+    @CommandLine.Option(
+            names = "--aot",
+            description = "Compile module to JVM bytecode instead of interpreting",
+            defaultValue = "false")
+    boolean aot;
+
+    @CommandLine.Option(
+            names = "--method-splitting",
+            description = "Enable size-aware JVM method splitting",
+            defaultValue = "false")
+    boolean methodSplitting;
+
+    @CommandLine.Option(
+            names = "--profile-out",
+            description = "Instrument AOT run and write ExecutionProfile JSON to this file")
+    Path profileOut;
+
+    @CommandLine.Option(
+            names = "--profile-in",
+            description = "Read ExecutionProfile JSON for profile-guided method splitting")
+    Path profileIn;
+
     @Override
     public void run() {
         // TODO: improve the handling of the logLevel
@@ -68,12 +95,39 @@ public class Cli implements Runnable {
                                                 .toHostFunctions())
                                 .build()
                         : ImportValues.empty();
-        var instance =
+        var instanceBuilder =
                 Instance.builder(module)
                         .withInitialize(true)
                         .withStart(false)
-                        .withImportValues(imports)
-                        .build();
+                        .withImportValues(imports);
+        ProfileCollector collector = null;
+        if (profileOut != null) {
+            collector = new ProfileCollector();
+            instanceBuilder.withMachineFactory(
+                    MachineFactoryCompiler.builder(module)
+                            .withProfileCollector(collector)
+                            .compile());
+        } else if (profileIn != null) {
+            try {
+                ExecutionProfile profile = ExecutionProfile.load(profileIn);
+                instanceBuilder.withMachineFactory(
+                        MachineFactoryCompiler.builder(module)
+                                .withMethodSplitting(
+                                        MethodSplittingOptions.builder()
+                                                .withEnabled(true)
+                                                .withExecutionProfile(profile)
+                                                .build())
+                                .compile());
+            } catch (IOException e) {
+                throw new RuntimeException("Failed to load profile: " + profileIn, e);
+            }
+        } else if (aot || methodSplitting) {
+            instanceBuilder.withMachineFactory(
+                    MachineFactoryCompiler.builder(module)
+                            .withMethodSplitting(methodSplitting)
+                            .compile());
+        }
+        var instance = instanceBuilder.build();
 
         if (functionName != null) {
             var type = instance.exportType(functionName);
@@ -88,6 +142,13 @@ public class Cli implements Runnable {
                 for (var r : result) {
                     System.out.println(r); // Check floating point results
                 }
+            }
+        }
+        if (collector != null) {
+            try {
+                collector.snapshot().save(profileOut);
+            } catch (IOException e) {
+                throw new RuntimeException("Failed to save profile: " + profileOut, e);
             }
         }
     }

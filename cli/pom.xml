@@ -20,6 +20,10 @@
     </dependency>
     <dependency>
       <groupId>run.endive</groupId>
+      <artifactId>compiler</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>run.endive</groupId>
       <artifactId>runtime</artifactId>
     </dependency>
     <dependency>

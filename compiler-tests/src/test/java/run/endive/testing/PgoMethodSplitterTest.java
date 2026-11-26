@@ -1,0 +1,789 @@
+package run.endive.testing;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.Handle;
+import org.objectweb.asm.Label;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+import run.endive.compiler.ExecutionProfile;
+import run.endive.compiler.InterpreterFallback;
+import run.endive.compiler.MachineFactoryCompiler;
+import run.endive.compiler.MethodSplittingOptions;
+import run.endive.compiler.ProfileCollector;
+import run.endive.compiler.internal.Compiler;
+import run.endive.corpus.WatGenerator;
+import run.endive.runtime.Instance;
+import run.endive.tools.wasm.Wat2Wasm;
+import run.endive.wasm.Parser;
+import run.endive.wasm.WasmModule;
+
+/**
+ * Tests PGO-guided splitting, resident hot chunks, packed PCs, compacted frames, void register
+ * PCs, exit-specific store-backs, per-entry load chaining, sparse switches, hub threading, and
+ * JSON profile round-trips against the interpreter.
+ */
+public class PgoMethodSplitterTest {
+
+    private static final long A = 0x0102030405060708L;
+    private static final long B = -0x0111111111111111L;
+
+    @Test
+    public void profileGuidedDirectSplitPrefersColdBoundary() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module (func (export \"run\") (param $coldFlag i32) (param $x i32) (result i32)\n");
+        sb.append("  (local $acc i32)\n");
+        sb.append("  (local.set $acc (local.get $x))\n");
+        // Several empty-stack blocks guarded by $coldFlag so PGO finds cold cut points cleanly.
+        for (int b = 0; b < 6; b++) {
+            sb.append("  (if (local.get $coldFlag) (then\n");
+            for (int k = 0; k < 25; k++) {
+                sb.append("    (local.set $acc (i32.add (local.get $acc) (i32.const 1)))\n");
+            }
+            sb.append("  ))\n");
+        }
+        // Hot epilogue
+        sb.append("  (i32.add (local.get $acc) (i32.const 7))))\n");
+
+        WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+        var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+        var profFactory =
+                MachineFactoryCompiler.builder(module)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .withProfileCollector(collector)
+                        .compile();
+        var profInst = Instance.builder(module).withMachineFactory(profFactory).build();
+        for (int i = 0; i < 10; i++) {
+            assertEquals(17L, profInst.export("run").apply(0, 10)[0]);
+        }
+        ExecutionProfile profile = collector.snapshot();
+
+        var opts =
+                MethodSplittingOptions.builder()
+                        .withEnabled(true)
+                        .withHugeMethodLimit(900)
+                        .withExecutionProfile(profile)
+                        .build();
+        var splitFactory =
+                MachineFactoryCompiler.builder(module)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .withMethodSplitting(opts)
+                        .compile();
+        var splitInst = Instance.builder(module).withMachineFactory(splitFactory).build();
+        var interp = Instance.builder(module).build();
+
+        assertArrayEquals(
+                interp.export("run").apply(0, 42), splitInst.export("run").apply(0, 42));
+        assertArrayEquals(
+                interp.export("run").apply(1, 42), splitInst.export("run").apply(1, 42));
+
+        var methods = inspectBytecodeSizes(module, opts);
+        assertTrue(
+                methods.keySet().stream().anyMatch(m -> m.startsWith("chunk")),
+                () -> "Expected direct split chunks: " + methods.keySet());
+    }
+
+    @Test
+    public void multiEntryPackedPcVoidI64V128SpilledStackAndRecursion() {
+        // Function with 25 v128 locals (exceeds direct param limit -> forces trampoline mode),
+        // spilled operand stacks across blocks, cold branches packed together, and recursion.
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module\n");
+        sb.append("  (tag $e (param i32))\n");
+        // Function 0: void trampoline with global accumulation + recursion depth parameter.
+        sb.append("  (global $g (mut i32) (i32.const 0))\n");
+        sb.append("  (func (export \"run_void\") (param $n i32) (param $mode i32)\n");
+        for (int v = 0; v < 24; v++) {
+            sb.append("    (local $v").append(v).append(" v128)\n");
+        }
+        sb.append("    (local $i i32)\n");
+        sb.append("    (local.set $v0 (i64x2.splat (i64.const 3)))\n");
+        sb.append("    (if (i32.gt_s (local.get $n) (i32.const 0)) (then\n");
+        sb.append("      (call 0 (i32.sub (local.get $n) (i32.const 1)) (local.get $mode))\n");
+        sb.append("    ))\n");
+        sb.append("    (loop $L\n");
+        sb.append("      (global.set $g (i32.add (global.get $g) (i32.const 1)))\n");
+        sb.append("      (if (i32.eq (local.get $mode) (i32.const 1)) (then\n");
+        for (int k = 0; k < 45; k++) {
+            sb.append("        (global.set $g (i32.add (global.get $g) (i32.const 2)))\n");
+        }
+        sb.append("      ))\n");
+        sb.append("      (if (i32.eq (local.get $mode) (i32.const 2)) (then\n");
+        for (int k = 0; k < 45; k++) {
+            sb.append("        (global.set $g (i32.add (global.get $g) (i32.const 3)))\n");
+        }
+        sb.append("      ))\n");
+        sb.append("      (local.set $i (i32.add (local.get $i) (i32.const 1)))\n");
+        sb.append("      (br_if $L (i32.lt_s (local.get $i) (i32.const 3)))\n");
+        sb.append("    )\n");
+        sb.append("  )\n");
+        sb.append("  (func (export \"get_g\") (result i32) (global.get $g))\n");
+        // Function 2: i64 returning trampoline with try_table exception + spilled operand stack.
+        sb.append("  (func (export \"run_i64_try\") (param $doThrow i32) (result i64)\n");
+        for (int v = 0; v < 24; v++) {
+            sb.append("    (local $v").append(v).append(" v128)\n");
+        }
+        sb.append("    (local $res i64)\n");
+        sb.append("    (local.set $res (i64.const 100))\n");
+        sb.append("    (i64.const 50)\n"); // stays on operand stack across large cold block below!
+        sb.append("    (if (local.get $doThrow) (then\n");
+        for (int k = 0; k < 40; k++) {
+            sb.append("      (local.set $res (i64.add (local.get $res) (i64.const 1)))\n");
+        }
+        sb.append("    ) (else\n");
+        sb.append("      (block $h (result i32)\n");
+        sb.append("        (try_table (catch $e $h)\n");
+        for (int k = 0; k < 40; k++) {
+            sb.append("          (local.set $res (i64.add (local.get $res) (i64.const 2)))\n");
+        }
+        sb.append("          (throw $e (i32.const 9))\n");
+        sb.append("        )\n");
+        sb.append("        (i32.const 0)\n");
+        sb.append("      )\n");
+        sb.append("      (i64.extend_i32_s)\n");
+        sb.append("      (local.set $res (i64.add (local.get $res)))\n");
+        sb.append("    ))\n");
+        sb.append("    (i64.add (local.get $res))\n");
+        sb.append("  )\n");
+        sb.append(")\n");
+
+        WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+        var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+        var profFactory =
+                MachineFactoryCompiler.builder(module)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .withProfileCollector(collector)
+                        .compile();
+        var profInst = Instance.builder(module).withMachineFactory(profFactory).build();
+        profInst.export("run_void").apply(2, 0);
+        profInst.export("run_i64_try").apply(0);
+
+        var opts =
+                MethodSplittingOptions.builder()
+                        .withEnabled(true)
+                        .withHugeMethodLimit(1100)
+                        .withColdChunkLimit(48000)
+                        .withResidentHotChunk(false)
+                        .withExecutionProfile(collector.snapshot())
+                        .build();
+        var splitFactory =
+                MachineFactoryCompiler.builder(module)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .withMethodSplitting(opts)
+                        .compile();
+
+        for (int mode = 0; mode <= 2; mode++) {
+            var expectedInst = Instance.builder(module).build();
+            var actualInst = Instance.builder(module).withMachineFactory(splitFactory).build();
+            expectedInst.export("run_void").apply(3, mode);
+            actualInst.export("run_void").apply(3, mode);
+            assertArrayEquals(
+                    expectedInst.export("get_g").apply(),
+                    actualInst.export("get_g").apply(),
+                    "void trampoline mode=" + mode);
+        }
+        for (int t = 0; t <= 1; t++) {
+            var expectedInst = Instance.builder(module).build();
+            var actualInst = Instance.builder(module).withMachineFactory(splitFactory).build();
+            assertArrayEquals(
+                    expectedInst.export("run_i64_try").apply(t),
+                    actualInst.export("run_i64_try").apply(t),
+                    "try_table trampoline t=" + t);
+        }
+    }
+
+    @Test
+    public void residentHotChunkLazyFramePreservesUnmodifiedParamsAndReentry() {
+        // $p1 is never modified in Chunk 0, read in Chunk 1; $p2 is updated and checked after
+        // re-entering Chunk 0 or returning directly from Chunk 1.
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module (func (export \"run\")\n");
+        sb.append("  (param $mode i32) (param $p1 i64) (param $p2 i64) (result i64)\n");
+        for (int v = 0; v < 24; v++) {
+            sb.append("  (local $v").append(v).append(" v128)\n");
+        }
+        sb.append("  (local $i i32) (local $acc i64)\n");
+        sb.append("  (loop $hot\n");
+        sb.append("    (local.set $acc (i64.add (local.get $acc) (i64.const 5)))\n");
+        sb.append("    (local.set $i (i32.add (local.get $i) (i32.const 1)))\n");
+        sb.append("    (br_if $hot (i32.lt_s (local.get $i) (i32.const 4)))\n");
+        sb.append("  )\n");
+        sb.append("  (block $afterCold\n");
+        sb.append("    (if (i32.ne (local.get $mode) (i32.const 0)) (then\n");
+        for (int k = 0; k < 450; k++) {
+            sb.append("      (local.set $acc (i64.add (local.get $acc) (i64.const 1)))\n");
+        }
+        // Read unmodified parameter $p1 and modified $p2 in cold chunk!
+        sb.append("      (local.set $acc (i64.add (local.get $acc) (local.get $p1)))\n");
+        sb.append("      (if (i32.eq (local.get $mode) (i32.const 1)) (then\n");
+        sb.append("        (return (i64.add (local.get $acc) (local.get $p2)))\n");
+        sb.append("      ))\n");
+        // mode == 2 falls/branches back into Chunk 0 ($afterCold) -> reentry!
+        sb.append("    ))\n");
+        sb.append("  )\n");
+        sb.append("  (i64.add (local.get $acc) (i64.mul (local.get $p2) (i64.const 3)))\n");
+        sb.append("))\n");
+
+        WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+        var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+        var profInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withProfileCollector(collector)
+                                        .compile())
+                        .build();
+        for (int i = 0; i < 20; i++) {
+            assertEquals(1220L, profInst.export("run").apply(0, 777L, 400L)[0]);
+        }
+
+        var opts =
+                MethodSplittingOptions.builder()
+                        .withEnabled(true)
+                        .withHugeMethodLimit(2000)
+                        .withResidentHotChunk(true)
+                        .withExecutionProfile(collector.snapshot())
+                        .build();
+        var splitInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withMethodSplitting(opts)
+                                        .compile())
+                        .build();
+        var interp = Instance.builder(module).build();
+
+        // Hot-only path, Chunk 0 -> Chunk 1 -> return, Chunk 0 -> Chunk 1 -> Chunk 0 -> return.
+        for (int mode = 0; mode <= 2; mode++) {
+            assertArrayEquals(
+                    interp.export("run").apply(mode, 123456L, 89L),
+                    splitInst.export("run").apply(mode, 123456L, 89L),
+                    "resident mode=" + mode);
+        }
+
+        var methods = inspectBytecodeSizes(module, opts);
+        assertTrue(
+                methods.keySet().stream().anyMatch(m -> m.startsWith("trampoline_")),
+                () -> "Expected resident trampoline helper: " + methods.keySet());
+    }
+
+    @Test
+    public void exitSpecificStoreBacksAndPerEntryChainedLoads() {
+        // Multiple paths enter the cold multi-entry chunk with disjoint local requirements and exit
+        // while another live local ($keep) must remain unmodified across chunks.
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module (func (export \"run\") (param $p i32) (result i32)\n");
+        for (int v = 0; v < 24; v++) {
+            sb.append("  (local $v").append(v).append(" v128)\n");
+        }
+        sb.append("  (local $a i32) (local $b i32) (local $keep i32)\n");
+        sb.append("  (local.set $a (i32.const 10))\n");
+        sb.append("  (local.set $b (i32.const 20))\n");
+        sb.append("  (local.set $keep (i32.add (local.get $p) (i32.const 500)))\n");
+        sb.append("  (if (i32.eq (local.get $p) (i32.const 1)) (then\n");
+        for (int k = 0; k < 50; k++) {
+            sb.append("    (local.set $a (i32.add (local.get $a) (i32.const 1)))\n");
+        }
+        sb.append("  ) (else (if (i32.eq (local.get $p) (i32.const 2)) (then\n");
+        for (int k = 0; k < 50; k++) {
+            sb.append("    (local.set $b (i32.add (local.get $b) (i32.const 2)))\n");
+        }
+        sb.append("  ))))\n");
+        sb.append("  (i32.add (i32.add (local.get $a) (local.get $b)) (local.get $keep))\n");
+        sb.append("))\n");
+
+        WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+        var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+        var profInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withProfileCollector(collector)
+                                        .compile())
+                        .build();
+        for (int i = 0; i < 10; i++) {
+            profInst.export("run").apply(0);
+        }
+        ExecutionProfile profile = collector.snapshot();
+        var interp = Instance.builder(module).build();
+
+        for (boolean specialized : new boolean[] {false, true}) {
+            var opts =
+                    MethodSplittingOptions.builder()
+                            .withEnabled(true)
+                            .withHugeMethodLimit(1000)
+                            .withExitSpecificStoreBacks(specialized)
+                            .withPerEntryLoads(specialized)
+                            .withExecutionProfile(profile)
+                            .build();
+            var splitInst =
+                    Instance.builder(module)
+                            .withMachineFactory(
+                                    MachineFactoryCompiler.builder(module)
+                                            .withInterpreterFallback(InterpreterFallback.FAIL)
+                                            .withMethodSplitting(opts)
+                                            .compile())
+                            .build();
+            for (int p : new int[] {0, 1, 2, 3}) {
+                assertArrayEquals(
+                        interp.export("run").apply(p),
+                        splitInst.export("run").apply(p),
+                        "specialized=" + specialized + " p=" + p);
+            }
+        }
+    }
+
+    @Test
+    public void sparseSwitchLoweringWithLookupswitchAndProfilePeeling() {
+        // 48-arm br_table where only cases 3, 19, 37 have custom blocks and all others fall through
+        // to default.
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module (func (export \"run\") (param $sel i32) (result i32)\n");
+        for (int v = 0; v < 24; v++) {
+            sb.append("  (local $v").append(v).append(" v128)\n");
+        }
+        sb.append("  (local $r i32)\n");
+        sb.append("  (block $dflt\n");
+        sb.append("    (block $c37\n");
+        sb.append("      (block $c19\n");
+        sb.append("        (block $c3\n");
+        sb.append("          (br_table");
+        for (int k = 0; k < 48; k++) {
+            if (k == 3) {
+                sb.append(" $c3");
+            } else if (k == 19) {
+                sb.append(" $c19");
+            } else if (k == 37) {
+                sb.append(" $c37");
+            } else {
+                sb.append(" $dflt");
+            }
+        }
+        sb.append(" (local.get $sel)))\n");
+        sb.append("        (return (i32.const 300)))\n");
+        sb.append("      (return (i32.const 1900)))\n");
+        sb.append("    (return (i32.const 3700)))\n");
+        for (int k = 0; k < 80; k++) {
+            sb.append("  (local.set $r (i32.add (local.get $r) (i32.const 1)))\n");
+        }
+        sb.append("  (local.get $r)))\n");
+
+        WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+        var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+        var profInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withProfileCollector(collector)
+                                        .compile())
+                        .build();
+        for (int i = 0; i < 40; i++) {
+            assertEquals(1900L, profInst.export("run").apply(19)[0]);
+        }
+
+        var opts =
+                MethodSplittingOptions.builder()
+                        .withEnabled(true)
+                        .withHugeMethodLimit(1000)
+                        .withSparseSwitchLowering(true)
+                        .withExecutionProfile(collector.snapshot())
+                        .build();
+        var splitInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withMethodSplitting(opts)
+                                        .compile())
+                        .build();
+        var interp = Instance.builder(module).build();
+        for (int sel : new int[] {-1, 0, 3, 10, 19, 37, 47, 48, 999}) {
+            assertArrayEquals(
+                    interp.export("run").apply(sel),
+                    splitInst.export("run").apply(sel),
+                    "sparse switch sel=" + sel);
+        }
+
+        AtomicInteger lookups = new AtomicInteger();
+        var res =
+                Compiler.builder(module)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .withMethodSplitting(opts)
+                        .build()
+                        .compile();
+        for (byte[] bytes : res.classBytes().values()) {
+            new ClassReader(bytes)
+                    .accept(
+                            new ClassVisitor(Opcodes.ASM9) {
+                                @Override
+                                public MethodVisitor visitMethod(
+                                        int a, String n, String d, String s, String[] e) {
+                                    return new MethodVisitor(Opcodes.ASM9) {
+                                        @Override
+                                        public void visitLookupSwitchInsn(
+                                                Label dflt, int[] keys, Label[] labels) {
+                                            lookups.incrementAndGet();
+                                        }
+                                    };
+                                }
+                            },
+                            0);
+        }
+        assertTrue(lookups.get() >= 1, "Expected JVM lookupswitch for sparse br_table");
+    }
+
+    @Test
+    public void dispatchHubThreadingAndColdDmlSplitting() {
+        // Dispatch loop with 4 arms + heavy cold arm so both coldDmlSplitting (< 8KB but >
+        // inlineLimit) and dispatchHubThreading execute and match interpreter.
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module (func (export \"run\") (param $pc i32) (param $n i32) (result i32)\n");
+        for (int v = 0; v < 24; v++) {
+            sb.append("  (local $v").append(v).append(" v128)\n");
+        }
+        sb.append("  (local $acc i32)\n");
+        sb.append("  (loop $dispatch\n");
+        sb.append("    (block $done\n");
+        sb.append("      (block $a2\n");
+        sb.append("        (block $a1\n");
+        sb.append("          (block $a0\n");
+        sb.append("            (br_table $a0 $a1 $a2 $done (local.get $pc)))\n");
+        sb.append("          (local.set $acc (i32.add (local.get $acc) (i32.const 3)))\n");
+        sb.append("          (local.set $pc (select (i32.const 1) (i32.const 3)")
+                .append(" (i32.gt_s (local.get $n) (i32.const 0))))\n");
+        sb.append("          (local.set $n (i32.sub (local.get $n) (i32.const 1)))\n");
+        sb.append("          (br $dispatch))\n");
+        sb.append("        (local.set $acc (i32.add (local.get $acc) (i32.const 5)))\n");
+        sb.append("        (local.set $pc (i32.const 0))\n");
+        sb.append("        (br $dispatch))\n");
+        // Cold heavy arm > 1500 bytes
+        for (int k = 0; k < 300; k++) {
+            sb.append("      (local.set $acc (i32.add (local.get $acc) (i32.const 1)))\n");
+        }
+        sb.append("      (local.set $pc (i32.const 3))\n");
+        sb.append("      (br $dispatch))\n");
+        sb.append("  )\n");
+        sb.append("  (local.get $acc)))\n");
+
+        WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+        var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+        var profInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withProfileCollector(collector)
+                                        .compile())
+                        .build();
+        assertEquals(123L, profInst.export("run").apply(0, 15)[0]);
+        ExecutionProfile profile = collector.snapshot();
+        var interp = Instance.builder(module).build();
+
+        // Test coldDmlSplitting below hugeMethodLimit (e.g., 8000 limit, 1100 inlineLimit).
+        var dmlOpts =
+                MethodSplittingOptions.builder()
+                        .withEnabled(true)
+                        .withHugeMethodLimit(8000)
+                        .withInlineLimit(1100)
+                        .withColdDmlSplitting(true)
+                        .withDispatchHubThreading(true)
+                        .withExecutionProfile(profile)
+                        .build();
+        var dmlInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withMethodSplitting(dmlOpts)
+                                        .compile())
+                        .build();
+        for (int[] args : new int[][] {{0, 15}, {2, 0}, {1, 6}}) {
+            assertArrayEquals(
+                    interp.export("run").apply(args[0], args[1]),
+                    dmlInst.export("run").apply(args[0], args[1]));
+        }
+
+        // Also force hub-threading over smaller chunk budget.
+        var hubOpts =
+                MethodSplittingOptions.builder()
+                        .withEnabled(true)
+                        .withHugeMethodLimit(1100)
+                        .withDispatchHubThreading(true)
+                        .withExecutionProfile(profile)
+                        .build();
+        var hubInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withMethodSplitting(hubOpts)
+                                        .compile())
+                        .build();
+        for (int[] args : new int[][] {{0, 15}, {2, 0}, {1, 6}}) {
+            assertArrayEquals(
+                    interp.export("run").apply(args[0], args[1]),
+                    hubInst.export("run").apply(args[0], args[1]));
+        }
+    }
+
+    @Test
+    public void endToEndProfileSaveLoadAndBytecodeSizeCaps(@TempDir Path tempDir)
+            throws IOException {
+        WasmModule module = Parser.parse(Wat2Wasm.parse(WatGenerator.simdSplit(true)));
+        var collector = new ProfileCollector(ProfileCollector.Scope.CANDIDATES);
+        var profInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withProfileCollector(collector)
+                                        .compile())
+                        .build();
+        long[] expected = Instance.builder(module).build().export("run").apply(0, A, B);
+        assertArrayEquals(expected, profInst.export("run").apply(0, A, B));
+
+        Path profilePath = tempDir.resolve("profile.json");
+        collector.snapshot().save(profilePath);
+        ExecutionProfile loaded = ExecutionProfile.load(profilePath);
+        assertNotNull(loaded.function(0));
+
+        var opts = MethodSplittingOptions.defaults().toBuilder().withExecutionProfile(loaded).build();
+        var pgoInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withMethodSplitting(opts)
+                                        .compile())
+                        .build();
+        assertArrayEquals(expected, pgoInst.export("run").apply(0, A, B));
+
+        Map<String, Integer> sizes = inspectBytecodeSizes(module, opts);
+        assertFalse(sizes.isEmpty());
+        for (var entry : sizes.entrySet()) {
+            if (entry.getKey().startsWith("func_") || entry.getKey().startsWith("chunk_")) {
+                assertTrue(
+                        entry.getValue() <= 48000,
+                        () -> entry.getKey() + " exceeded cold cap: " + entry.getValue());
+            }
+        }
+    }
+
+    @Test
+    public void voidResidentHelperLoopReentryAndHubTargetWithSinglePred() {
+        // Tests two corner cases together:
+        // 1. void-returning function with resident Chunk 0 (voidRegisterPc in trampoline_func_0)
+        //    re-entering between Chunk 0 and helper chunks.
+        // 2. dispatchHubThreading replicating a hub into a chunk when a hub target ($onlyHub)
+        //    has only the hub as predecessor.
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module\n");
+        sb.append("  (global $acc (mut i32) (i32.const 0))\n");
+        sb.append("  (func (export \"run\") (param $pc i32) (param $iters i32)\n");
+        for (int v = 0; v < 24; v++) {
+            sb.append("    (local $v").append(v).append(" v128)\n");
+        }
+        sb.append("    (loop $L\n");
+        sb.append("      (block $done\n");
+        sb.append("        (block $onlyHub\n");
+        sb.append("          (block $arm1\n");
+        sb.append("            (block $arm0\n");
+        sb.append("              (br_table $arm0 $arm1 $onlyHub $done (local.get $pc)))\n");
+        for (int k = 0; k < 80; k++) {
+            sb.append("            (global.set $acc (i32.add (global.get $acc) (i32.const 1)))\n");
+        }
+        sb.append(
+                "            (local.set $pc (select (i32.const 0) (i32.const 3)"
+                        + " (i32.gt_s (local.get $iters) (i32.const 0))))\n");
+        sb.append("            (local.set $iters (i32.sub (local.get $iters) (i32.const 1)))\n");
+        sb.append("            (br $L))\n");
+        // Warm arm1 (~1600 B) forces separate non-cold Chunk 1 which replicates hub & exits to Chunk 0
+        for (int k = 0; k < 100; k++) {
+            sb.append("          (global.set $acc (i32.add (global.get $acc) (i32.const 2)))\n");
+        }
+        sb.append("          (local.set $pc (i32.const 3))\n");
+        sb.append("          (br $L))\n");
+        // $onlyHub target (~4000 B) only reached from hub (cold Chunk 2)
+        for (int k = 0; k < 250; k++) {
+            sb.append("        (global.set $acc (i32.add (global.get $acc) (i32.const 3)))\n");
+        }
+        sb.append("        (local.set $pc (i32.const 3))\n");
+        sb.append("        (br $L))\n");
+        sb.append("    )\n");
+        sb.append("  )\n");
+        sb.append("  (func (export \"acc\") (result i32) (global.get $acc))\n");
+        sb.append(")\n");
+
+        WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+        var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+        var profInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withProfileCollector(collector)
+                                        .compile())
+                        .build();
+        profInst.export("run").apply(0, 25);
+        profInst.export("run").apply(1, 0);
+
+        var opts =
+                MethodSplittingOptions.builder()
+                        .withEnabled(true)
+                        .withHugeMethodLimit(2600)
+                        .withResidentHotChunk(true)
+                        .withDispatchHubThreading(true)
+                        .withExecutionProfile(collector.snapshot())
+                        .build();
+        var splitFactory =
+                MachineFactoryCompiler.builder(module)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .withMethodSplitting(opts)
+                        .compile();
+
+        for (int[] args : new int[][] {{0, 10}, {1, 0}, {2, 0}, {0, 1}}) {
+            var expectedInst = Instance.builder(module).build();
+            var actualInst = Instance.builder(module).withMachineFactory(splitFactory).build();
+            expectedInst.export("run").apply(args[0], args[1]);
+            actualInst.export("run").apply(args[0], args[1]);
+            assertArrayEquals(
+                    expectedInst.export("acc").apply(),
+                    actualInst.export("acc").apply(),
+                    "void resident + hub args=" + java.util.Arrays.toString(args));
+        }
+
+        var methods = inspectBytecodeSizes(module, opts);
+        assertTrue(
+                methods.keySet().stream().anyMatch(m -> m.startsWith("trampoline_")),
+                () -> "Expected resident trampoline helper for void fn: " + methods.keySet());
+    }
+
+    private static Map<String, Integer> inspectBytecodeSizes(
+            WasmModule module, MethodSplittingOptions opts) {
+        var result =
+                Compiler.builder(module)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .withMethodSplitting(opts)
+                        .build()
+                        .compile();
+        Map<String, Integer> sizes = new LinkedHashMap<>();
+        for (byte[] bytes : result.classBytes().values()) {
+            new ClassReader(bytes)
+                    .accept(
+                            new ClassVisitor(Opcodes.ASM9) {
+                                @Override
+                                public MethodVisitor visitMethod(
+                                        int access,
+                                        String name,
+                                        String descriptor,
+                                        String signature,
+                                        String[] exceptions) {
+                                    return new MethodByteCounter(name, sizes);
+                                }
+                            },
+                            0);
+        }
+        return sizes;
+    }
+
+    private static final class MethodByteCounter extends MethodVisitor {
+        private final String name;
+        private final Map<String, Integer> out;
+        private int size;
+
+        MethodByteCounter(String name, Map<String, Integer> out) {
+            super(Opcodes.ASM9);
+            this.name = name;
+            this.out = out;
+        }
+
+        @Override
+        public void visitInsn(int opcode) {
+            size += 1;
+        }
+
+        @Override
+        public void visitIntInsn(int opcode, int operand) {
+            size += (opcode == Opcodes.SIPUSH) ? 3 : 2;
+        }
+
+        @Override
+        public void visitVarInsn(int opcode, int var) {
+            size += (var <= 3) ? 1 : (var > 255 ? 4 : 2);
+        }
+
+        @Override
+        public void visitTypeInsn(int opcode, String type) {
+            size += 3;
+        }
+
+        @Override
+        public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
+            size += 3;
+        }
+
+        @Override
+        public void visitMethodInsn(
+                int opcode, String owner, String name, String descriptor, boolean isInterface) {
+            size += isInterface ? 5 : 3;
+        }
+
+        @Override
+        public void visitInvokeDynamicInsn(
+                String name, String descriptor, Handle bootstrapMethod, Object... args) {
+            size += 5;
+        }
+
+        @Override
+        public void visitJumpInsn(int opcode, Label label) {
+            size += 3;
+        }
+
+        @Override
+        public void visitLdcInsn(Object value) {
+            size += (value instanceof Long || value instanceof Double) ? 3 : 2;
+        }
+
+        @Override
+        public void visitIincInsn(int var, int increment) {
+            size += (var > 255 || increment > 127 || increment < -128) ? 6 : 3;
+        }
+
+        @Override
+        public void visitTableSwitchInsn(int min, int max, Label dflt, Label... labels) {
+            size += 16 + labels.length * 4;
+        }
+
+        @Override
+        public void visitLookupSwitchInsn(Label dflt, int[] keys, Label[] labels) {
+            size += 12 + labels.length * 8;
+        }
+
+        @Override
+        public void visitMultiANewArrayInsn(String descriptor, int numDimensions) {
+            size += 4;
+        }
+
+        @Override
+        public void visitEnd() {
+            out.merge(name, size, Math::max);
+        }
+    }
+}

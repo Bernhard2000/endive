@@ -22,7 +22,6 @@ import static run.endive.compiler.internal.CompilerUtil.jvmParameterTypes;
 import static run.endive.compiler.internal.CompilerUtil.jvmReturnType;
 import static run.endive.compiler.internal.CompilerUtil.jvmTypes;
 import static run.endive.compiler.internal.CompilerUtil.localType;
-import static run.endive.compiler.internal.CompilerUtil.methodTypeFor;
 import static run.endive.compiler.internal.CompilerUtil.slotCount;
 import static run.endive.compiler.internal.Emitters.emitDefaultReturn;
 import static run.endive.compiler.internal.ShadedRefs.CHECK_INTERRUPTION;
@@ -39,19 +38,14 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import org.objectweb.asm.ClassVisitor;
-import org.objectweb.asm.Handle;
 import org.objectweb.asm.Label;
-import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.InstructionAdapter;
-import org.objectweb.asm.tree.LabelNode;
-import org.objectweb.asm.tree.MethodNode;
-import org.objectweb.asm.tree.analysis.Analyzer;
-import org.objectweb.asm.tree.analysis.AnalyzerException;
-import org.objectweb.asm.tree.analysis.BasicInterpreter;
 import org.objectweb.asm.tree.analysis.BasicValue;
 import org.objectweb.asm.tree.analysis.Frame;
+import run.endive.compiler.ExecutionProfile;
+import run.endive.compiler.MethodSplittingOptions;
 import run.endive.runtime.Instance;
 import run.endive.runtime.Memory;
 import run.endive.wasm.types.FunctionBody;
@@ -68,16 +62,43 @@ final class MethodSplitter {
     static final class Plan {
         final int totalSize;
         final boolean trampoline;
-        // index of the first instruction of each chunk
+        // index of the first instruction of each chunk (legacy / direct / profiling)
         final int[] starts;
         // trampoline only: operand-stack types each chunk receives through the frame
         final ValType[][] entryStacks;
+        // optional profiling plan when auto-splitting an instrumented function
+        final ProfileInstrumenter.FunctionPlan profilePlan;
+        final String mainInternalClassName;
+        // PGO-partitioned plan fields (non-null when emitted via PgoSplitterEmitter)
+        final SplitterCfg cfg;
+        final PgoPartitioner.Result pgoResult;
+        final MethodSplittingOptions options;
+        final ExecutionProfile.FunctionProfile funcProfile;
+        final boolean resident;
 
-        private Plan(int totalSize, boolean trampoline, int[] starts, ValType[][] entryStacks) {
+        private Plan(
+                int totalSize,
+                boolean trampoline,
+                int[] starts,
+                ValType[][] entryStacks,
+                ProfileInstrumenter.FunctionPlan profilePlan,
+                String mainInternalClassName,
+                SplitterCfg cfg,
+                PgoPartitioner.Result pgoResult,
+                MethodSplittingOptions options,
+                ExecutionProfile.FunctionProfile funcProfile,
+                boolean resident) {
             this.totalSize = totalSize;
             this.trampoline = trampoline;
             this.starts = starts;
             this.entryStacks = entryStacks;
+            this.profilePlan = profilePlan;
+            this.mainInternalClassName = mainInternalClassName;
+            this.cfg = cfg;
+            this.pgoResult = pgoResult;
+            this.options = options;
+            this.funcProfile = funcProfile;
+            this.resident = resident;
         }
 
         boolean isTrampoline() {
@@ -85,14 +106,14 @@ final class MethodSplitter {
         }
 
         int chunkCount() {
-            return starts.length;
+            return pgoResult != null ? pgoResult.chunks.length : starts.length;
         }
     }
 
     private static final Type LONG_ARRAY_TYPE = Type.getType(long[].class);
     private static final ValType[] EMPTY_STACK = new ValType[0];
 
-    private static final int MIN_INSTRUCTIONS = 200;
+    static final int MIN_INSTRUCTIONS = 200;
     // Sizes are estimates, so stay well under the JVM's 64 KB even with a raised limit.
     private static final int MAX_CHUNK_SIZE = Math.min(Compiler.HUGE_METHOD_LIMIT, 48000);
     private static final int SWITCH_CUT_MIN_TARGETS = 8;
@@ -153,6 +174,21 @@ final class MethodSplitter {
 
     /** Returns how to split the function compiled by {@code ctx}, or null to keep it whole. */
     static Plan plan(Context ctx, List<CompilerInstruction> instructions) {
+        return plan(ctx, null, instructions, MethodSplittingOptions.defaults());
+    }
+
+    /**
+     * Returns a PGO-aware split plan for {@code ctx} using {@code options}, or null to keep the
+     * function whole.
+     */
+    static Plan plan(
+            Context ctx,
+            Context frameCtx,
+            List<CompilerInstruction> instructions,
+            MethodSplittingOptions options) {
+        if (!options.enabled()) {
+            return null;
+        }
         var type = ctx.getType();
         if (instructions.size() <= MIN_INSTRUCTIONS
                 || hasTooManyParameters(type)
@@ -161,21 +197,210 @@ final class MethodSplitter {
                 || ctx.getBody().localTypes().stream().anyMatch(ValType::isObjectRef)) {
             return null;
         }
-        var splitter = new MethodSplitter(ctx, instructions);
-        var method = splitter.measure();
-        int totalSize = splitter.sizes[instructions.size() - 1];
-        if (totalSize <= MAX_CHUNK_SIZE || !splitter.analyze(method)) {
+        SplitterCfg cfg = SplitterCfg.build(ctx, instructions, options.sparseSwitchLowering());
+        if (cfg == null) {
             return null;
         }
+        int limit = Math.min(options.hugeMethodLimit(), 48000);
+        ExecutionProfile profile = options.executionProfile();
+        ExecutionProfile.FunctionProfile funcProfile =
+                profile != null ? profile.function(ctx.getId()) : null;
+
+        boolean overHugeLimit = cfg.totalBytes > limit;
+        boolean coldDmlTrigger = false;
+        if (!overHugeLimit
+                && options.coldDmlSplitting()
+                && options.inlineLimit() > 0
+                && funcProfile != null
+                && funcProfile.hottestBlockCount() > 0) {
+            int[] bStarts = new int[cfg.blocks.length];
+            for (int b = 0; b < cfg.blocks.length; b++) {
+                bStarts[b] = cfg.blocks[b].startIdx;
+            }
+            if (funcProfile.matchesShape(instructions.size(), bStarts)) {
+                int inlineSum = cfg.totalBytes;
+                int coldBytes = 0;
+                for (int b = 0; b < cfg.blocks.length; b++) {
+                    if (cfg.blocks[b].reachable) {
+                        if (funcProfile.blockCount(b) == 0) {
+                            coldBytes += cfg.blocks[b].bytes;
+                        } else {
+                            inlineSum += cfg.blocks[b].inlineCharge;
+                        }
+                    }
+                }
+                if (inlineSum > options.inlineLimit() && coldBytes >= 1000) {
+                    coldDmlTrigger = true;
+                }
+            }
+        }
+        if (!overHugeLimit && !coldDmlTrigger) {
+            return null;
+        }
+
+        var splitter = new MethodSplitter(ctx, instructions);
+        splitter.sizes = cfg.instructionEndSizes;
+        splitter.labelFrames.putAll(cfg.labelFrames);
+        var branches = splitter.branches();
+        if (branches == null) {
+            return null;
+        }
+
+        if (overHugeLimit && splitter.canSplitDirect()) {
+            int[] starts = splitter.planDirectWithProfile(branches, cfg, funcProfile, limit);
+            if (starts != null) {
+                return new Plan(
+                        cfg.totalBytes,
+                        false,
+                        starts,
+                        null,
+                        null,
+                        null,
+                        cfg,
+                        null,
+                        options,
+                        funcProfile,
+                        false);
+            }
+        }
+
+        if (frameCtx == null) {
+            return overHugeLimit ? splitter.planTrampoline(cfg.totalBytes, branches, null, null) : null;
+        }
+        Plan pgoPlan =
+                planPgoTrampoline(
+                        ctx,
+                        frameCtx,
+                        cfg,
+                        funcProfile,
+                        options,
+                        limit,
+                        coldDmlTrigger && !overHugeLimit);
+        if (pgoPlan != null) {
+            return pgoPlan;
+        }
+        return overHugeLimit
+                ? splitter.planTrampoline(cfg.totalBytes, branches, null, null)
+                : null;
+    }
+
+    private static Plan planPgoTrampoline(
+            Context entryCtx,
+            Context frameCtx,
+            SplitterCfg cfg,
+            ExecutionProfile.FunctionProfile funcProfile,
+            MethodSplittingOptions options,
+            int limit,
+            boolean requireResidentColdOnly) {
+        PgoPartitioner partitioner = new PgoPartitioner(cfg, funcProfile, options);
+        int coldLimit =
+                options.coldChunkLimit() > 0 ? Math.max(options.coldChunkLimit(), limit) : limit;
+        int[] rungs = {
+            Math.max(512, limit - 64),
+            Math.max(512, (int) (limit * 0.90)),
+            Math.max(512, (int) (limit * 0.80)),
+            Math.max(512, (int) (limit * 0.70))
+        };
+
+        for (int rungBudget : rungs) {
+            PgoPartitioner.Result res = partitioner.partition(rungBudget, coldLimit);
+            if (res == null) {
+                continue;
+            }
+            if (requireResidentColdOnly) {
+                if (!res.residentEligible) {
+                    continue;
+                }
+                boolean allCold = true;
+                for (int c = 1; c < res.chunks.length; c++) {
+                    if (!res.chunks[c].cold) {
+                        allCold = false;
+                        break;
+                    }
+                }
+                if (!allCold) {
+                    continue;
+                }
+            }
+            boolean[] modes =
+                    res.residentEligible && !requireResidentColdOnly
+                            ? new boolean[] {true, false}
+                            : new boolean[] {res.residentEligible};
+            for (boolean resident : modes) {
+                var emitter =
+                        new PgoSplitterEmitter(
+                                cfg, res, options, funcProfile, frameCtx, entryCtx, resident);
+                int[] sizes = emitter.measureAllSizes();
+                int numChunks = res.chunks.length;
+                int rootSize = sizes[numChunks];
+                int helperSize = resident ? sizes[numChunks + 1] : 0;
+                int rootCap = resident ? limit : Math.max(limit, 48000);
+                int helperCap = Math.max(limit, 48000);
+                if (rootSize > rootCap || helperSize > helperCap) {
+                    continue;
+                }
+                boolean ok = true;
+                int startChunk = resident ? 1 : 0;
+                for (int c = startChunk; c < numChunks; c++) {
+                    int cap = res.chunks[c].cold ? coldLimit : limit;
+                    if (sizes[c] > cap || sizes[c] > 60000) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    return new Plan(
+                            cfg.totalBytes,
+                            true,
+                            null,
+                            null,
+                            null,
+                            null,
+                            cfg,
+                            res,
+                            options,
+                            funcProfile,
+                            resident);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Auto-splits an instrumented function whose counter-instrumented bytecode exceeds the limit. */
+    static Plan planForProfiling(
+            Context ctx,
+            ProfileInstrumenter.FunctionPlan profilePlan,
+            String mainInternalClassName,
+            int[] instrumentedSizes) {
+        var instructions = profilePlan.cfg.instructions;
+        int totalSize = instrumentedSizes[instructions.size() - 1];
+        if (totalSize <= MAX_CHUNK_SIZE) {
+            return null;
+        }
+        var splitter = new MethodSplitter(ctx, instructions);
+        splitter.sizes = instrumentedSizes;
+        splitter.labelFrames.putAll(profilePlan.cfg.labelFrames);
         var branches = splitter.branches();
         if (branches == null) {
             return null;
         }
         int[] starts = splitter.canSplitDirect() ? splitter.planDirect(branches) : null;
         if (starts != null) {
-            return new Plan(totalSize, false, starts, null);
+            return new Plan(
+                    totalSize,
+                    false,
+                    starts,
+                    null,
+                    profilePlan,
+                    mainInternalClassName,
+                    null,
+                    null,
+                    null,
+                    null,
+                    false);
         }
-        return splitter.planTrampoline(totalSize, branches);
+        return splitter.planTrampoline(totalSize, branches, profilePlan, mainInternalClassName);
     }
 
     /** Emits the function compiled by {@code ctx} as split by {@code plan}. */
@@ -186,53 +411,21 @@ final class MethodSplitter {
             Context frameCtx,
             List<CompilerInstruction> instructions,
             InstructionAdapter asm) {
-        if (plan.trampoline) {
+        if (plan.pgoResult != null) {
+            new PgoSplitterEmitter(
+                            plan.cfg,
+                            plan.pgoResult,
+                            plan.options,
+                            plan.funcProfile,
+                            frameCtx,
+                            ctx,
+                            plan.resident)
+                    .emit(classWriter, asm);
+        } else if (plan.trampoline) {
             new MethodSplitter(frameCtx, instructions).emitTrampoline(plan, classWriter, ctx, asm);
         } else {
-            new MethodSplitter(ctx, instructions).emitDirect(plan.starts, classWriter, asm);
+            new MethodSplitter(ctx, instructions).emitDirect(plan, classWriter, asm);
         }
-    }
-
-    private MethodNode measure() {
-        var method =
-                new MethodNode(
-                        Opcodes.ASM9,
-                        Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC,
-                        "measure",
-                        methodTypeFor(type).toMethodDescriptorString(),
-                        null,
-                        null);
-        var counter = new CodeSizeCounter(method);
-        var asm = new InstructionAdapter(counter);
-        sizes = new int[instructions.size()];
-        emitLocalsDefaultInit(ctx, type, body, asm);
-        for (int i = 0; i < instructions.size(); i++) {
-            emitInstruction(ctx, labels, visitedTargets, instructions.get(i), asm);
-            sizes[i] = counter.size;
-        }
-        return method;
-    }
-
-    private boolean analyze(MethodNode method) {
-        method.visitEnd();
-        Frame<BasicValue>[] frames;
-        try {
-            var analyzer = new Analyzer<>(new BasicInterpreter());
-            // ASM's operation count is quadratic in the method size; keep only its memory cap
-            analyzer.setComputeLimits(400 << 20, Long.MAX_VALUE);
-            frames = analyzer.analyzeAndComputeMaxs(ctx.internalClassName(), method);
-        } catch (AnalyzerException | RuntimeException e) {
-            return false;
-        }
-        for (var label : labels.entrySet()) {
-            if (label.getValue().info instanceof LabelNode) {
-                int pos = method.instructions.indexOf((LabelNode) label.getValue().info);
-                if (pos >= 0 && pos < frames.length && frames[pos] != null) {
-                    labelFrames.put(label.getKey(), frames[pos]);
-                }
-            }
-        }
-        return true;
     }
 
     // Every branch as {source index, target index}, or null if a target is not placed.
@@ -273,8 +466,134 @@ final class MethodSplitter {
                         .noneMatch(ins -> ins.opcode() == CompilerOpCode.TRY_CATCH_BLOCK);
     }
 
-    // Chunk starts for a direct split, or null. A cut after a label ends a chunk with it.
+    // Chunk starts for a direct split with optional PGO cut selection.
+    private int[] planDirectWithProfile(
+            List<int[]> branches,
+            SplitterCfg cfg,
+            ExecutionProfile.FunctionProfile funcProfile,
+            int limit) {
+        if (funcProfile == null) {
+            return planDirect(branches, limit);
+        }
+        Set<Integer> loopHeaders = new HashSet<>();
+        for (int[] branch : branches) {
+            if (branch[1] <= branch[0]) {
+                loopHeaders.add(branch[1]);
+            }
+        }
+        TreeSet<Integer> baseCandidates = new TreeSet<>();
+        for (var label : labelPositions.entrySet()) {
+            int pos = label.getValue();
+            if (!loopHeaders.contains(pos)
+                    && !isCrossed(branches, pos, -1)
+                    && isStackEmpty(label.getKey())) {
+                baseCandidates.add(pos);
+            }
+        }
+        // First try without mandatory SWITCH cuts so hot switch arms aren't forcibly cut.
+        int[] minCutStarts = planDirectMinCut(baseCandidates, cfg, funcProfile, limit);
+        if (minCutStarts != null && switchesAlignedWithStarts(minCutStarts)) {
+            return minCutStarts;
+        }
+        // Fallback: include SWITCH targets as mandatory cuts, as in upstream planDirect.
+        TreeSet<Integer> allCandidates = new TreeSet<>(baseCandidates);
+        for (int i = 0; i < instructions.size(); i++) {
+            var ins = instructions.get(i);
+            if (ins.opcode() != CompilerOpCode.SWITCH
+                    || ins.operands().distinct().count() < SWITCH_CUT_MIN_TARGETS) {
+                continue;
+            }
+            for (long target : ins.operands().distinct().toArray()) {
+                Integer pos = labelPositions.get(target);
+                if (pos == null
+                        || loopHeaders.contains(pos)
+                        || isCrossed(branches, pos, i)
+                        || !isStackEmpty(target)) {
+                    continue;
+                }
+                allCandidates.add(pos);
+            }
+        }
+        int[] fallbackStarts = planDirectMinCut(allCandidates, cfg, funcProfile, limit);
+        if (fallbackStarts != null && switchesAlignedWithStarts(fallbackStarts)) {
+            return fallbackStarts;
+        }
+        return planDirect(branches, limit);
+    }
+
+    private int[] planDirectMinCut(
+            Set<Integer> candidates,
+            SplitterCfg cfg,
+            ExecutionProfile.FunctionProfile funcProfile,
+            int limit) {
+        List<Integer> list = new ArrayList<>(candidates);
+        List<Integer> cuts = new ArrayList<>();
+        int chunkStart = 0;
+        int chunkStartSize = 0;
+        int totalSize = sizes[sizes.length - 1];
+        int i = 0;
+        while (totalSize - chunkStartSize > limit) {
+            int bestPos = -1;
+            long bestWeight = Long.MAX_VALUE;
+            while (i < list.size() && sizes[list.get(i)] - chunkStartSize <= limit) {
+                int pos = list.get(i);
+                if (pos > chunkStart) {
+                    int b = cfg.instructionBlock[pos];
+                    long w = b >= 0 ? funcProfile.blockCount(b) : Long.MAX_VALUE;
+                    if (w < bestWeight || (w == bestWeight && pos > bestPos)) {
+                        bestWeight = w;
+                        bestPos = pos;
+                    }
+                }
+                i++;
+            }
+            if (bestPos <= chunkStart) {
+                return null;
+            }
+            cuts.add(bestPos);
+            chunkStart = bestPos;
+            chunkStartSize = sizes[bestPos];
+            // Rewind i to first candidate > bestPos.
+            while (i > 0 && list.get(i - 1) > bestPos) {
+                i--;
+            }
+        }
+        if (cuts.isEmpty()) {
+            return null;
+        }
+        int[] starts = new int[cuts.size() + 1];
+        for (int k = 0; k < cuts.size(); k++) {
+            starts[k + 1] = cuts.get(k) + 1;
+        }
+        return starts;
+    }
+
+    private boolean switchesAlignedWithStarts(int[] starts) {
+        for (int i = 0; i < instructions.size(); i++) {
+            var ins = instructions.get(i);
+            if (ins.opcode() != CompilerOpCode.SWITCH) {
+                continue;
+            }
+            for (int t = 0; t < ins.operandCount(); t++) {
+                Integer pos = labelPositions.get(ins.operand(t));
+                if (pos == null) {
+                    return false;
+                }
+                if (chunkOf(starts, pos) != chunkOf(starts, i)
+                        && Arrays.binarySearch(starts, pos + 1) < 0) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     private int[] planDirect(List<int[]> branches) {
+        return planDirect(branches, MAX_CHUNK_SIZE);
+    }
+
+    // Chunk starts for a direct split, or null. A cut after a label ends a chunk with it.
+    private int[] planDirect(List<int[]> branches, int limit) {
         Set<Integer> loopHeaders = new HashSet<>();
         for (int[] branch : branches) {
             if (branch[1] <= branch[0]) {
@@ -318,14 +637,14 @@ final class MethodSplitter {
         int chunkStartSize = 0;
         int lastCandidate = -1;
         for (int pos : candidates) {
-            if (sizes[pos] - chunkStartSize > MAX_CHUNK_SIZE) {
+            if (sizes[pos] - chunkStartSize > limit) {
                 if (lastCandidate <= chunkStart) {
                     return null;
                 }
                 cuts.add(lastCandidate);
                 chunkStart = lastCandidate;
                 chunkStartSize = sizes[lastCandidate];
-                if (sizes[pos] - chunkStartSize > MAX_CHUNK_SIZE) {
+                if (sizes[pos] - chunkStartSize > limit) {
                     return null;
                 }
             }
@@ -338,12 +657,12 @@ final class MethodSplitter {
             }
         }
         int totalSize = sizes[sizes.length - 1];
-        if (totalSize - chunkStartSize > MAX_CHUNK_SIZE) {
+        if (totalSize - chunkStartSize > limit) {
             if (lastCandidate <= chunkStart) {
                 return null;
             }
             cuts.add(lastCandidate);
-            if (totalSize - sizes[lastCandidate] > MAX_CHUNK_SIZE) {
+            if (totalSize - sizes[lastCandidate] > limit) {
                 return null;
             }
         }
@@ -392,7 +711,11 @@ final class MethodSplitter {
         return frame != null && frame.getStackSize() == 0;
     }
 
-    private Plan planTrampoline(int totalSize, List<int[]> branches) {
+    private Plan planTrampoline(
+            int totalSize,
+            List<int[]> branches,
+            ProfileInstrumenter.FunctionPlan profilePlan,
+            String mainInternalClassName) {
         TreeSet<Integer> candidates = new TreeSet<>();
         Map<Integer, ValType[]> stacks = new HashMap<>();
         candidates.add(0);
@@ -435,7 +758,18 @@ final class MethodSplitter {
                 for (int k = 0; k < starts.length; k++) {
                     entryStacks[k] = stacks.get(starts[k]);
                 }
-                return new Plan(totalSize, true, starts, entryStacks);
+                return new Plan(
+                        totalSize,
+                        true,
+                        starts,
+                        entryStacks,
+                        profilePlan,
+                        mainInternalClassName,
+                        null,
+                        null,
+                        null,
+                        null,
+                        false);
             }
         }
         return null;
@@ -606,10 +940,11 @@ final class MethodSplitter {
         return instructions.subList(starts[chunk], end);
     }
 
-    private void emitDirect(int[] starts, ClassVisitor classWriter, InstructionAdapter asm) {
+    private void emitDirect(Plan plan, ClassVisitor classWriter, InstructionAdapter asm) {
+        int[] starts = plan.starts;
         var chunkType = directChunkType();
         emitLocalsDefaultInit(ctx, type, body, asm);
-        emitDirectChunk(starts, 0, chunkType, asm);
+        emitDirectChunk(plan, starts, 0, chunkType, asm);
         for (int k = 1; k < starts.length; k++) {
             int chunk = k;
             emitFunction(
@@ -617,58 +952,211 @@ final class MethodSplitter {
                     chunkName(chunk),
                     chunkType,
                     true,
-                    chunkAsm -> emitDirectChunk(starts, chunk, chunkType, chunkAsm));
+                    chunkAsm -> emitDirectChunk(plan, starts, chunk, chunkType, chunkAsm));
         }
     }
 
     private void emitDirectChunk(
-            int[] starts, int chunk, MethodType chunkType, InstructionAdapter asm) {
+            Plan plan, int[] starts, int chunk, MethodType chunkType, InstructionAdapter asm) {
+        var profilePlan = plan.profilePlan;
+        int countersSlot =
+                profilePlan != null
+                        ? ctx.trySaveBaseSlot() + profilePlan.cfg.maxTrySaveSlots + 40
+                        : -1;
+        if (profilePlan != null) {
+            ProfileInstrumenter.emitLoadCountersLocal(
+                    asm, plan.mainInternalClassName, countersSlot);
+        }
+        if (profilePlan != null && chunk == 0) {
+            ProfileInstrumenter.emitCounterIncrement(
+                    asm, countersSlot, profilePlan.entryCounterSlot);
+        }
+        int startIdx = starts[chunk];
+        int endIdx = chunk + 1 < starts.length ? starts[chunk + 1] : instructions.size();
         Map<Long, Label> stubs = new HashMap<>();
         Set<Long> stubsEmitted = new HashSet<>();
-        for (var ins : chunkInstructions(starts, chunk)) {
+        for (int idx = startIdx; idx < endIdx; idx++) {
+            var ins = instructions.get(idx);
+            if (profilePlan != null) {
+                int b = profilePlan.cfg.instructionBlock[idx];
+                if (b >= 0 && idx == profilePlan.cfg.blocks[b].startIdx) {
+                    if (ins.opcode() == CompilerOpCode.LABEL) {
+                        emitInstruction(ctx, labels, visitedTargets, ins, asm);
+                        ProfileInstrumenter.emitCounterIncrement(
+                                asm, countersSlot, profilePlan.blockSlot(b));
+                        continue;
+                    }
+                    ProfileInstrumenter.emitCounterIncrement(
+                            asm, countersSlot, profilePlan.blockSlot(b));
+                }
+                if (b >= 0 && profilePlan.cfg.blocks[b].successors.length > 1) {
+                    if (ins.opcode() == CompilerOpCode.IFEQ
+                            || ins.opcode() == CompilerOpCode.IFNE) {
+                        emitDirectProfileBranch(
+                                profilePlan, b, idx, ins, countersSlot, asm);
+                        continue;
+                    }
+                }
+            }
             if (ins.opcode() == CompilerOpCode.SWITCH
-                    && ins.operands().anyMatch(target -> labelChunk(starts, target) != chunk)) {
-                emitDirectSwitch(starts, chunk, ins, chunkType, stubs, stubsEmitted, asm);
+                    && (ins.operands().anyMatch(target -> labelChunk(starts, target) != chunk)
+                            || (plan.options != null
+                                    && plan.options.sparseSwitchLowering()
+                                    && SparseSwitchEmitter.shouldLower(ins))
+                            || (profilePlan != null
+                                    && profilePlan.cfg.instructionBlock[idx] >= 0
+                                    && profilePlan.cfg.blocks[
+                                                    profilePlan.cfg.instructionBlock[idx]]
+                                            .successors
+                                            .length
+                                            > 1))) {
+                emitDirectSwitch(
+                        plan,
+                        starts,
+                        chunk,
+                        idx,
+                        ins,
+                        chunkType,
+                        countersSlot,
+                        stubs,
+                        stubsEmitted,
+                        asm);
             } else {
                 emitInstruction(ctx, labels, visitedTargets, ins, asm);
             }
         }
         if (chunk + 1 < starts.length) {
+            if (profilePlan != null) {
+                int lastBlock = profilePlan.cfg.instructionBlock[endIdx - 1];
+                int nextBlock = profilePlan.cfg.instructionBlock[endIdx];
+                if (lastBlock >= 0 && nextBlock >= 0 && lastBlock != nextBlock) {
+                    ProfileInstrumenter.emitCounterIncrement(
+                            asm, countersSlot, profilePlan.edgeSlot(lastBlock, nextBlock));
+                }
+            }
             emitDirectChunkCall(chunk + 1, chunkType, asm);
         }
     }
 
+    private void emitDirectProfileBranch(
+            ProfileInstrumenter.FunctionPlan profilePlan,
+            int blockId,
+            int insIdx,
+            CompilerInstruction ins,
+            int countersSlot,
+            InstructionAdapter asm) {
+        var blk = profilePlan.cfg.blocks[blockId];
+        Integer targetBlk = profilePlan.cfg.labelBlock.get(ins.operand(0));
+        int takenSlot = targetBlk != null ? profilePlan.edgeSlot(blockId, targetBlk) : -1;
+        int fallSlot =
+                (insIdx == blk.endIdx - 1 && blockId + 1 < profilePlan.cfg.blocks.length)
+                        ? profilePlan.edgeSlot(blockId, blockId + 1)
+                        : -1;
+        Label taken = new Label();
+        if (ins.opcode() == CompilerOpCode.IFEQ) {
+            asm.ifeq(taken);
+        } else {
+            asm.ifne(taken);
+        }
+        ProfileInstrumenter.emitCounterIncrement(asm, countersSlot, fallSlot);
+        Label after = new Label();
+        asm.goTo(after);
+        asm.mark(taken);
+        ProfileInstrumenter.emitCounterIncrement(asm, countersSlot, takenSlot);
+        if (visitedTargets.contains(ins.operand(0))) {
+            emitInvokeStatic(asm, CHECK_INTERRUPTION);
+        }
+        asm.goTo(labels.get(ins.operand(0)));
+        asm.mark(after);
+    }
+
     // Targets in other chunks jump to a stub that calls the chunk after the target label.
     private void emitDirectSwitch(
+            Plan plan,
             int[] starts,
             int chunk,
+            int insIdx,
             CompilerInstruction ins,
             MethodType chunkType,
+            int countersSlot,
             Map<Long, Label> stubs,
             Set<Long> stubsEmitted,
             InstructionAdapter asm) {
         if (ins.operands().anyMatch(visitedTargets::contains)) {
             emitInvokeStatic(asm, CHECK_INTERRUPTION);
         }
-        int n = ins.operandCount() - 1;
-        Label[] table = new Label[n];
-        for (int i = 0; i < n; i++) {
-            table[i] = directSwitchLabel(starts, chunk, ins.operand(i), stubs);
+        var profilePlan = plan.profilePlan;
+        int blockId = profilePlan != null ? profilePlan.cfg.instructionBlock[insIdx] : -1;
+        if (profilePlan == null
+                && plan.options != null
+                && plan.options.sparseSwitchLowering()
+                && SparseSwitchEmitter.shouldLower(ins)) {
+            java.util.function.LongFunction<Label> resolver =
+                    t -> directSwitchLabel(starts, chunk, t, null, -1, stubs);
+            Map<Long, Long> targetCounts = null;
+            if (plan.funcProfile != null && plan.cfg != null) {
+                int swBlock = plan.cfg.instructionBlock[insIdx];
+                if (swBlock >= 0) {
+                    targetCounts = new java.util.LinkedHashMap<>();
+                    for (int k = 0; k < ins.operandCount(); k++) {
+                        long lblId = ins.operand(k);
+                        Integer tb = plan.cfg.labelBlock.get(lblId);
+                        if (tb != null) {
+                            targetCounts.put(lblId, plan.funcProfile.edgeCount(swBlock, tb));
+                        }
+                    }
+                }
+            }
+            SparseSwitchEmitter.emit(ins, targetCounts, resolver, asm);
+        } else {
+            int n = ins.operandCount() - 1;
+            Label[] table = new Label[n];
+            for (int i = 0; i < n; i++) {
+                table[i] =
+                        directSwitchLabel(
+                                starts, chunk, ins.operand(i), profilePlan, blockId, stubs);
+            }
+            Label defaultLabel =
+                    directSwitchLabel(starts, chunk, ins.operand(n), profilePlan, blockId, stubs);
+            asm.tableswitch(0, n - 1, defaultLabel, table);
         }
-        Label defaultLabel = directSwitchLabel(starts, chunk, ins.operand(n), stubs);
-        asm.tableswitch(0, n - 1, defaultLabel, table);
 
         for (long target : ins.operands().distinct().toArray()) {
             int targetChunk = labelChunk(starts, target);
-            if (targetChunk != chunk && stubsEmitted.add(target)) {
+            int edgeSlot = -1;
+            if (profilePlan != null && blockId >= 0) {
+                Integer targetBlk = profilePlan.cfg.labelBlock.get(target);
+                if (targetBlk != null) {
+                    edgeSlot = profilePlan.edgeSlot(blockId, targetBlk);
+                }
+            }
+            if ((targetChunk != chunk || edgeSlot >= 0) && stubsEmitted.add(target)) {
                 asm.mark(stubs.get(target));
-                emitDirectChunkCall(targetChunk + 1, chunkType, asm);
+                if (edgeSlot >= 0) {
+                    ProfileInstrumenter.emitCounterIncrement(asm, countersSlot, edgeSlot);
+                }
+                if (targetChunk != chunk) {
+                    emitDirectChunkCall(targetChunk + 1, chunkType, asm);
+                } else {
+                    asm.goTo(labels.get(target));
+                }
             }
         }
     }
 
-    private Label directSwitchLabel(int[] starts, int chunk, long target, Map<Long, Label> stubs) {
-        if (labelChunk(starts, target) == chunk) {
+    private Label directSwitchLabel(
+            int[] starts,
+            int chunk,
+            long target,
+            ProfileInstrumenter.FunctionPlan profilePlan,
+            int blockId,
+            Map<Long, Label> stubs) {
+        boolean needsCounter = false;
+        if (profilePlan != null && blockId >= 0) {
+            Integer targetBlk = profilePlan.cfg.labelBlock.get(target);
+            needsCounter = targetBlk != null && profilePlan.edgeSlot(blockId, targetBlk) >= 0;
+        }
+        if (labelChunk(starts, target) == chunk && !needsCounter) {
             return labels.get(target);
         }
         return stubs.computeIfAbsent(target, t -> new Label());
@@ -713,6 +1201,14 @@ final class MethodSplitter {
 
         // slots from trySaveBaseSlot() on are free
         int frame = entryCtx.trySaveBaseSlot() + 8;
+        if (plan.profilePlan != null) {
+            int countersSlot =
+                    entryCtx.trySaveBaseSlot() + plan.profilePlan.cfg.maxTrySaveSlots + 40;
+            ProfileInstrumenter.emitLoadCountersLocal(
+                    asm, plan.mainInternalClassName, countersSlot);
+            ProfileInstrumenter.emitCounterIncrement(
+                    asm, countersSlot, plan.profilePlan.entryCounterSlot);
+        }
         asm.iconst(spillBase + maxSpill);
         asm.newarray(LONG_TYPE);
         asm.store(frame, LONG_ARRAY_TYPE);
@@ -771,6 +1267,11 @@ final class MethodSplitter {
 
     private void emitTrampolineChunk(Plan plan, int chunk, InstructionAdapter asm) {
         var slice = chunkInstructions(plan.starts, chunk);
+        var profilePlan = plan.profilePlan;
+        int countersSlot =
+                profilePlan != null
+                        ? ctx.trySaveBaseSlot() + profilePlan.cfg.maxTrySaveSlots + 40
+                        : -1;
         asm.load(0, LONG_ARRAY_TYPE);
         asm.iconst(pcIndex);
         asm.lconst(PC_DONE);
@@ -786,6 +1287,10 @@ final class MethodSplitter {
                 emitStoreValue(asm, ctx.localSlotIndex(i), localType);
             }
         }
+        if (profilePlan != null) {
+            ProfileInstrumenter.emitLoadCountersLocal(
+                    asm, plan.mainInternalClassName, countersSlot);
+        }
         ValType[] stack = plan.entryStacks[chunk];
         for (int i = 0; i < stack.length; i++) {
             asm.load(0, LONG_ARRAY_TYPE);
@@ -796,10 +1301,35 @@ final class MethodSplitter {
 
         Label exit = new Label();
         Map<Integer, Label> stubs = new TreeMap<>();
-        for (var ins : slice) {
-            emitTrampolineInstruction(plan, chunk, ins, exit, stubs, asm);
+        int startIdx = plan.starts[chunk];
+        int endIdx = chunk + 1 < plan.starts.length ? plan.starts[chunk + 1] : instructions.size();
+        for (int idx = startIdx; idx < endIdx; idx++) {
+            var ins = instructions.get(idx);
+            if (profilePlan != null) {
+                int b = profilePlan.cfg.instructionBlock[idx];
+                if (b >= 0 && idx == profilePlan.cfg.blocks[b].startIdx) {
+                    if (ins.opcode() == CompilerOpCode.LABEL) {
+                        emitInstruction(ctx, labels, visitedTargets, ins, asm);
+                        ProfileInstrumenter.emitCounterIncrement(
+                                asm, countersSlot, profilePlan.blockSlot(b));
+                        continue;
+                    }
+                    ProfileInstrumenter.emitCounterIncrement(
+                            asm, countersSlot, profilePlan.blockSlot(b));
+                }
+            }
+            emitTrampolineInstruction(plan, chunk, idx, ins, countersSlot, exit, stubs, asm);
         }
-        emitTransition(plan, chunk + 1 < plan.starts.length ? chunk + 1 : PC_DONE, exit, asm);
+        int nextChunk = chunk + 1 < plan.starts.length ? chunk + 1 : PC_DONE;
+        if (profilePlan != null && nextChunk != PC_DONE) {
+            int lastBlk = profilePlan.cfg.instructionBlock[endIdx - 1];
+            int nextBlk = profilePlan.cfg.instructionBlock[endIdx];
+            if (lastBlk >= 0 && nextBlk >= 0 && lastBlk != nextBlk) {
+                ProfileInstrumenter.emitCounterIncrement(
+                        asm, countersSlot, profilePlan.edgeSlot(lastBlk, nextBlk));
+            }
+        }
+        emitTransition(plan, nextChunk, exit, asm);
         for (var stub : stubs.entrySet()) {
             asm.mark(stub.getValue());
             emitTransition(plan, stub.getKey(), exit, asm);
@@ -830,19 +1360,55 @@ final class MethodSplitter {
     private void emitTrampolineInstruction(
             Plan plan,
             int chunk,
+            int insIdx,
             CompilerInstruction ins,
+            int countersSlot,
             Label exit,
             Map<Integer, Label> stubs,
             InstructionAdapter asm) {
         int[] starts = plan.starts;
+        var profilePlan = plan.profilePlan;
+        int blockId = profilePlan != null ? profilePlan.cfg.instructionBlock[insIdx] : -1;
         switch (ins.opcode()) {
             case GOTO:
             case IFEQ:
             case IFNE:
                 {
                     int target = labelChunk(starts, ins.operand(0));
-                    if (target == chunk) {
+                    boolean multiSucc =
+                            profilePlan != null
+                                    && blockId >= 0
+                                    && profilePlan.cfg.blocks[blockId].successors.length > 1;
+                    if (target == chunk && (!multiSucc || ins.opcode() == CompilerOpCode.GOTO)) {
                         break;
+                    }
+                    if (target == chunk) {
+                        // In-chunk multi-successor conditional branch with profiling enabled.
+                        Integer targetBlk = profilePlan.cfg.labelBlock.get(ins.operand(0));
+                        int takenSlot =
+                                targetBlk != null ? profilePlan.edgeSlot(blockId, targetBlk) : -1;
+                        int fallSlot =
+                                (insIdx == profilePlan.cfg.blocks[blockId].endIdx - 1
+                                                && blockId + 1 < profilePlan.cfg.blocks.length)
+                                        ? profilePlan.edgeSlot(blockId, blockId + 1)
+                                        : -1;
+                        Label taken = new Label();
+                        if (ins.opcode() == CompilerOpCode.IFEQ) {
+                            asm.ifeq(taken);
+                        } else {
+                            asm.ifne(taken);
+                        }
+                        ProfileInstrumenter.emitCounterIncrement(asm, countersSlot, fallSlot);
+                        Label after = new Label();
+                        asm.goTo(after);
+                        asm.mark(taken);
+                        ProfileInstrumenter.emitCounterIncrement(asm, countersSlot, takenSlot);
+                        if (visitedTargets.contains(ins.operand(0))) {
+                            emitInvokeStatic(asm, CHECK_INTERRUPTION);
+                        }
+                        asm.goTo(labels.get(ins.operand(0)));
+                        asm.mark(after);
+                        return;
                     }
                     Label notTaken = new Label();
                     if (ins.opcode() == CompilerOpCode.IFEQ) {
@@ -850,34 +1416,103 @@ final class MethodSplitter {
                     } else if (ins.opcode() == CompilerOpCode.IFNE) {
                         asm.ifeq(notTaken);
                     }
+                    if (profilePlan != null && blockId >= 0) {
+                        Integer targetBlk = profilePlan.cfg.labelBlock.get(ins.operand(0));
+                        if (targetBlk != null) {
+                            ProfileInstrumenter.emitCounterIncrement(
+                                    asm, countersSlot, profilePlan.edgeSlot(blockId, targetBlk));
+                        }
+                    }
                     emitTransition(plan, target, exit, asm);
                     if (ins.opcode() != CompilerOpCode.GOTO) {
                         asm.mark(notTaken);
+                        if (profilePlan != null && blockId >= 0) {
+                            int fallSlot =
+                                    (insIdx == profilePlan.cfg.blocks[blockId].endIdx - 1
+                                                    && blockId + 1 < profilePlan.cfg.blocks.length)
+                                            ? profilePlan.edgeSlot(blockId, blockId + 1)
+                                            : -1;
+                            ProfileInstrumenter.emitCounterIncrement(asm, countersSlot, fallSlot);
+                        }
                     }
                     return;
                 }
             case SWITCH:
                 {
-                    if (ins.operands().allMatch(target -> labelChunk(starts, target) == chunk)) {
+                    boolean multiSucc =
+                            profilePlan != null
+                                    && blockId >= 0
+                                    && profilePlan.cfg.blocks[blockId].successors.length > 1;
+                    if (ins.operands().allMatch(target -> labelChunk(starts, target) == chunk)
+                            && !multiSucc) {
                         break;
                     }
                     if (ins.operands().anyMatch(visitedTargets::contains)) {
                         emitInvokeStatic(asm, CHECK_INTERRUPTION);
                     }
+                    Map<Long, Label> inChunkCounterStubs =
+                            multiSucc ? new HashMap<>() : Map.of();
                     int n = ins.operandCount() - 1;
                     Label[] table = new Label[n];
                     for (int i = 0; i < n; i++) {
-                        table[i] = trampolineSwitchLabel(starts, chunk, ins.operand(i), stubs);
+                        table[i] =
+                                trampolineSwitchLabelWithProfile(
+                                        starts,
+                                        chunk,
+                                        ins.operand(i),
+                                        profilePlan,
+                                        blockId,
+                                        stubs,
+                                        inChunkCounterStubs);
                     }
                     Label defaultLabel =
-                            trampolineSwitchLabel(starts, chunk, ins.operand(n), stubs);
+                            trampolineSwitchLabelWithProfile(
+                                    starts,
+                                    chunk,
+                                    ins.operand(n),
+                                    profilePlan,
+                                    blockId,
+                                    stubs,
+                                    inChunkCounterStubs);
                     asm.tableswitch(0, n - 1, defaultLabel, table);
+                    for (var entry : inChunkCounterStubs.entrySet()) {
+                        long targetLabel = entry.getKey();
+                        Integer targetBlk = profilePlan.cfg.labelBlock.get(targetLabel);
+                        asm.mark(entry.getValue());
+                        if (targetBlk != null) {
+                            ProfileInstrumenter.emitCounterIncrement(
+                                    asm, countersSlot, profilePlan.edgeSlot(blockId, targetBlk));
+                        }
+                        int targetChunk = labelChunk(starts, targetLabel);
+                        if (targetChunk == chunk) {
+                            asm.goTo(labels.get(targetLabel));
+                        } else {
+                            emitTransition(plan, targetChunk, exit, asm);
+                        }
+                    }
                     return;
                 }
             default:
                 break;
         }
         emitInstruction(ctx, labels, visitedTargets, ins, asm);
+    }
+
+    private Label trampolineSwitchLabelWithProfile(
+            int[] starts,
+            int chunk,
+            long target,
+            ProfileInstrumenter.FunctionPlan profilePlan,
+            int blockId,
+            Map<Integer, Label> stubs,
+            Map<Long, Label> inChunkCounterStubs) {
+        if (profilePlan != null && blockId >= 0) {
+            Integer targetBlk = profilePlan.cfg.labelBlock.get(target);
+            if (targetBlk != null && profilePlan.edgeSlot(blockId, targetBlk) >= 0) {
+                return inChunkCounterStubs.computeIfAbsent(target, t -> new Label());
+            }
+        }
+        return trampolineSwitchLabel(starts, chunk, target, stubs);
     }
 
     private Label trampolineSwitchLabel(
@@ -905,94 +1540,5 @@ final class MethodSplitter {
         asm.iconst(targetChunk);
         asm.store(ctx.trySaveBaseSlot() + 8, INT_TYPE);
         asm.goTo(exit);
-    }
-
-    // Estimated bytecode size, usually a little high.
-    private static final class CodeSizeCounter extends MethodVisitor {
-        int size;
-
-        CodeSizeCounter(MethodVisitor delegate) {
-            super(Opcodes.ASM9, delegate);
-        }
-
-        @Override
-        public void visitInsn(int opcode) {
-            size += 1;
-            super.visitInsn(opcode);
-        }
-
-        @Override
-        public void visitIntInsn(int opcode, int operand) {
-            size += (opcode == Opcodes.SIPUSH) ? 3 : 2;
-            super.visitIntInsn(opcode, operand);
-        }
-
-        @Override
-        public void visitVarInsn(int opcode, int var) {
-            size += (var > 255) ? 4 : 2;
-            super.visitVarInsn(opcode, var);
-        }
-
-        @Override
-        public void visitTypeInsn(int opcode, String type) {
-            size += 3;
-            super.visitTypeInsn(opcode, type);
-        }
-
-        @Override
-        public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
-            size += 3;
-            super.visitFieldInsn(opcode, owner, name, descriptor);
-        }
-
-        @Override
-        public void visitMethodInsn(
-                int opcode, String owner, String name, String descriptor, boolean isInterface) {
-            size += isInterface ? 5 : 3;
-            super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);
-        }
-
-        @Override
-        public void visitInvokeDynamicInsn(
-                String name, String descriptor, Handle bootstrapMethod, Object... args) {
-            size += 5;
-            super.visitInvokeDynamicInsn(name, descriptor, bootstrapMethod, args);
-        }
-
-        @Override
-        public void visitJumpInsn(int opcode, Label label) {
-            size += 3;
-            super.visitJumpInsn(opcode, label);
-        }
-
-        @Override
-        public void visitLdcInsn(Object value) {
-            size += (value instanceof Long || value instanceof Double) ? 3 : 2;
-            super.visitLdcInsn(value);
-        }
-
-        @Override
-        public void visitIincInsn(int var, int increment) {
-            size += (var > 255 || increment > 127 || increment < -128) ? 6 : 3;
-            super.visitIincInsn(var, increment);
-        }
-
-        @Override
-        public void visitTableSwitchInsn(int min, int max, Label dflt, Label... labels) {
-            size += 16 + labels.length * 4;
-            super.visitTableSwitchInsn(min, max, dflt, labels);
-        }
-
-        @Override
-        public void visitLookupSwitchInsn(Label dflt, int[] keys, Label[] labels) {
-            size += 12 + labels.length * 8;
-            super.visitLookupSwitchInsn(dflt, keys, labels);
-        }
-
-        @Override
-        public void visitMultiANewArrayInsn(String descriptor, int numDimensions) {
-            size += 4;
-            super.visitMultiANewArrayInsn(descriptor, numDimensions);
-        }
     }
 }

@@ -90,6 +90,8 @@ import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.InstructionAdapter;
 import run.endive.compiler.InterpreterFallback;
 import run.endive.compiler.MethodPrefixer;
+import run.endive.compiler.MethodSplittingOptions;
+import run.endive.compiler.ProfileCollector;
 import run.endive.runtime.CallResult;
 import run.endive.runtime.Instance;
 import run.endive.runtime.Machine;
@@ -181,6 +183,7 @@ public final class Compiler {
     private final boolean moduleHasObjectRefs;
     private final String[] methodNames;
     private final Map<Integer, MethodSplitter.Plan> splitPlans;
+    private final ProfileInstrumenter profileInstrumenter;
     private boolean useBridgeClasses;
     private IntFunction<String> callIndirectClassResolver;
 
@@ -192,7 +195,8 @@ public final class Compiler {
             Set<Integer> interpretedFunctions,
             Supplier<ClassCollector> classCollectorFactory,
             MethodPrefixer methodPrefixer,
-            boolean methodSplitting) {
+            MethodSplittingOptions methodSplittingOptions,
+            ProfileCollector profileCollector) {
         this.className = requireNonNull(className, "className");
         this.module = requireNonNull(module, "module");
         this.analyzer = new WasmAnalyzer(module);
@@ -231,11 +235,77 @@ public final class Compiler {
         for (int funcId = 0; funcId < this.methodNames.length; funcId++) {
             this.methodNames[funcId] = methodNameForFunc(funcId, prefixer, module);
         }
-        this.splitPlans = methodSplitting ? planMethodSplits() : Map.of();
+        if (profileCollector != null) {
+            this.profileInstrumenter = buildProfileInstrumenter(profileCollector);
+            this.splitPlans = planProfileSplits(this.profileInstrumenter);
+        } else {
+            this.profileInstrumenter = null;
+            this.splitPlans =
+                    methodSplittingOptions.enabled()
+                            ? planMethodSplits(methodSplittingOptions)
+                            : Map.of();
+        }
+    }
+
+    private ProfileInstrumenter buildProfileInstrumenter(ProfileCollector collector) {
+        var candidateCfgs = new java.util.LinkedHashMap<Integer, SplitterCfg>();
+        int funcCount = module.functionSection().functionCount();
+        boolean allFunctions = collector.scope() == ProfileCollector.Scope.ALL_FUNCTIONS;
+        for (int i = 0; i < funcCount; i++) {
+            int funcId = functionImports + i;
+            if (interpretedFunctions.contains(funcId)) {
+                continue;
+            }
+            var type = functionTypes.get(funcId);
+            var body = module.codeSection().getFunctionBody(i);
+            var analysis = analyzer.analyze(funcId);
+            if (!allFunctions && analysis.instructions().size() <= MethodSplitter.MIN_INSTRUCTIONS) {
+                continue;
+            }
+            if (hasTooManyParameters(type)
+                    || type.hasObjectRefParams()
+                    || type.hasObjectRefReturns()
+                    || body.localTypes().stream().anyMatch(ValType::isObjectRef)) {
+                continue;
+            }
+            var ctx = newContext(funcId, type, body, analysis, "measure_prof", false);
+            var cfg = SplitterCfg.build(ctx, analysis.instructions());
+            if (cfg != null) {
+                candidateCfgs.put(funcId, cfg);
+            }
+        }
+        return ProfileInstrumenter.plan(collector, module.digest(), candidateCfgs);
+    }
+
+    private Map<Integer, MethodSplitter.Plan> planProfileSplits(ProfileInstrumenter instrumenter) {
+        var plans = new HashMap<Integer, MethodSplitter.Plan>();
+        var mainInternal = internalClassName(this.className);
+        for (var entry : instrumenter.functionPlans.entrySet()) {
+            int funcId = entry.getKey();
+            var fPlan = entry.getValue();
+            if (fPlan.cfg.instructions.size() <= MethodSplitter.MIN_INSTRUCTIONS) {
+                continue;
+            }
+            var analysis = analyzer.analyze(funcId);
+            var ctx =
+                    newContext(
+                            funcId,
+                            fPlan.cfg.type,
+                            fPlan.cfg.body,
+                            analysis,
+                            "measure_prof",
+                            false);
+            int[] sizes = ProfileInstrumenter.measureInstrumentedSizes(ctx, mainInternal, fPlan);
+            var splitPlan = MethodSplitter.planForProfiling(ctx, fPlan, mainInternal, sizes);
+            if (splitPlan != null) {
+                plans.put(funcId, splitPlan);
+            }
+        }
+        return plans;
     }
 
     // See compiler/METHOD_SPLITTING.md.
-    private Map<Integer, MethodSplitter.Plan> planMethodSplits() {
+    private Map<Integer, MethodSplitter.Plan> planMethodSplits(MethodSplittingOptions options) {
         var plans = new HashMap<Integer, MethodSplitter.Plan>();
         int funcCount = module.functionSection().functionCount();
         for (int i = 0; i < funcCount; i++) {
@@ -247,7 +317,8 @@ public final class Compiler {
             var body = module.codeSection().getFunctionBody(i);
             var analysis = analyzer.analyze(funcId);
             var ctx = newContext(funcId, type, body, analysis, "measure", false);
-            var plan = MethodSplitter.plan(ctx, analysis.instructions());
+            var frameCtx = newContext(funcId, type, body, analysis, "measure", true);
+            var plan = MethodSplitter.plan(ctx, frameCtx, analysis.instructions(), options);
             if (plan == null) {
                 continue;
             }
@@ -317,7 +388,8 @@ public final class Compiler {
         private Set<Integer> interpretedFunctions;
         private Supplier<ClassCollector> classCollectorFactory;
         private MethodPrefixer methodPrefixer;
-        private boolean methodSplitting;
+        private MethodSplittingOptions methodSplittingOptions = MethodSplittingOptions.disabled();
+        private ProfileCollector profileCollector;
 
         private Builder(WasmModule module) {
             this.module = module;
@@ -354,7 +426,21 @@ public final class Compiler {
         }
 
         public Builder withMethodSplitting(boolean methodSplitting) {
-            this.methodSplitting = methodSplitting;
+            this.methodSplittingOptions =
+                    methodSplitting
+                            ? this.methodSplittingOptions.toBuilder().withEnabled(true).build()
+                            : MethodSplittingOptions.disabled();
+            return this;
+        }
+
+        public Builder withMethodSplitting(MethodSplittingOptions options) {
+            this.methodSplittingOptions =
+                    options != null ? options : MethodSplittingOptions.disabled();
+            return this;
+        }
+
+        public Builder withProfileCollector(ProfileCollector profileCollector) {
+            this.profileCollector = profileCollector;
             return this;
         }
 
@@ -381,7 +467,8 @@ public final class Compiler {
                     interpretedFunctions,
                     classCollectorFactory,
                     methodPrefixer,
-                    methodSplitting);
+                    methodSplittingOptions,
+                    profileCollector);
         }
     }
 
@@ -672,6 +759,11 @@ public final class Compiler {
                 getDescriptor(CompilerInterpreterMachine.class),
                 null,
                 null);
+
+        if (profileInstrumenter != null) {
+            ProfileInstrumenter.emitMainClassFieldAndClinit(
+                    classWriter, internalClassName, profileInstrumenter.collectorId);
+        }
 
         // constructor
         emitFunction(
@@ -1483,7 +1575,7 @@ public final class Compiler {
 
     // pushes the argument at index of the long[] or Object[] in the given slots, null if no
     // Object[]
-    private static void emitUnboxArgument(
+    static void emitUnboxArgument(
             InstructionAdapter asm, ValType param, int i, int argsSlot, int refArgsSlot) {
         if (!param.isObjectRef()) {
             emitLoadAbiValue(asm, param, () -> asm.load(argsSlot, OBJECT_TYPE), i);
@@ -2076,6 +2168,15 @@ public final class Compiler {
             return;
         }
 
+        if (profileInstrumenter != null) {
+            var funcProfilePlan = profileInstrumenter.functionPlans.get(funcId);
+            if (funcProfilePlan != null) {
+                ProfileInstrumenter.emitInstrumentedFunction(
+                        ctx, internalClassName, funcProfilePlan, asm);
+                return;
+            }
+        }
+
         if (hasTooManyParameters(type)) {
             // unbox the arguments from long[] and Object[]
             int index = 0;
@@ -2135,21 +2236,25 @@ public final class Compiler {
             Context ctx, FunctionType type, FunctionBody body, InstructionAdapter asm) {
         int localsEnd = type.params().size() + body.localTypes().size();
         for (int i = type.params().size(); i < localsEnd; i++) {
-            var localType = localType(type, body, i);
-            if (localType.isV128()) {
-                V128Emitter.zero(asm);
-                emitStoreValue(asm, ctx.localSlotIndex(i), localType);
-                continue;
-            }
-            var defVal = defaultValue(localType);
-            if (defVal == null) {
-                // GC ref types: default to null (Object)
-                asm.aconst(null);
-            } else {
-                asm.visitLdcInsn(defVal);
-            }
-            emitStoreValue(asm, ctx.localSlotIndex(i), localType);
+            emitLocalDefaultInit(ctx, i, localType(type, body, i), asm);
         }
+    }
+
+    static void emitLocalDefaultInit(
+            Context ctx, int localIndex, ValType localType, InstructionAdapter asm) {
+        if (localType.isV128()) {
+            V128Emitter.zero(asm);
+            emitStoreValue(asm, ctx.localSlotIndex(localIndex), localType);
+            return;
+        }
+        var defVal = defaultValue(localType);
+        if (defVal == null) {
+            // GC ref types: default to null (Object)
+            asm.aconst(null);
+        } else {
+            asm.visitLdcInsn(defVal);
+        }
+        emitStoreValue(asm, ctx.localSlotIndex(localIndex), localType);
     }
 
     static void emitInstruction(

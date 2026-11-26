@@ -13,7 +13,8 @@ public final class GeneratorMain {
             throw new IllegalArgumentException(
                     "Usage: GeneratorMain <wasmFile> <name> <targetClassFolder>"
                             + " <targetSourceFolder> <targetWasmFolder>"
-                            + " [interpreterFallback] [moduleInterface] [methodSplitting]");
+                            + " [interpreterFallback] [moduleInterface] [methodSplitting]"
+                            + " [profileFile]");
         }
         var configBuilder =
                 Config.builder()
@@ -30,6 +31,9 @@ public final class GeneratorMain {
         }
         if (args.length > 7) {
             configBuilder.withMethodSplitting(Boolean.parseBoolean(args[7]));
+        }
+        if (args.length > 8 && !args[8].isEmpty()) {
+            configBuilder.withProfileFile(Path.of(args[8]));
         }
         var config = configBuilder.build();
         var generator = new Generator(config);

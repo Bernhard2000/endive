@@ -179,3 +179,27 @@ Chunk k of a function is the method `chunk<k>_<name>` in the function's `FuncGro
 
 To split many more functions and exercise both strategies, lower the limit, for example with
 `-Dendive.hugeMethodLimit=1500`.
+
+## Profile-guided splitting and pure-Endive profiling
+
+Endive also supports profile-guided partitioning and pure-Endive execution profiling via
+`ExecutionProfile`, `ProfileCollector`, and `MethodSplittingOptions` in `run.endive.compiler`:
+
+1. **Profile collection (`ProfileCollector` / `ProfileInstrumenter`):** Pass
+   `.withProfileCollector(collector)` to `MachineFactoryCompiler.builder(module)`. Endive
+   instruments candidate functions with a per-module `long[] PROFILE_COUNTERS` bound through
+   `ProfileRegistry` to record invocation counts, `SplitterCfg` basic-block counts, and exact
+   control-flow edge counts (auto-splitting instrumented functions above 8 KB so profiling stays
+   JIT-compiled). Snapshot and persist via `ExecutionProfile.save(Path)` / `load(Path)` /
+   `merge(List)`.
+2. **PGO partitioning (`PgoPartitioner` / `PgoSplitterEmitter`):** Supply
+   `.withExecutionProfile(profile)` or `.withMethodSplitting(MethodSplittingOptions)` (which also
+   enables compacted `long[]` frames, packed PCs `(chunk << bits) | entry`, `void`-return register
+   PCs, backward `BitSet` local liveness, exit-specific store-backs, per-entry chained loads, sparse
+   `br_table` lowering to `lookupswitch`, `48 KB` cold-chunk packing, and resident hot Chunk 0 with
+   lazy `long[]` allocation).
+3. **Tooling:** Both `build-time-compiler` (`GeneratorMain` 9th `[profileFile]` argument) and the
+   experimental CLI (`--aot`, `--method-splitting`, `--profile-out <path>`, `--profile-in <path>`)
+   expose profile collection and PGO AOT compilation. See
+   [pgo-splitting-plan.html](../pgo-splitting-plan.html) for design notes, static bytecode censuses,
+   and limitations.

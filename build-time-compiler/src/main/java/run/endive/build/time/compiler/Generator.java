@@ -35,7 +35,9 @@ import java.util.Set;
 import java.util.function.Function;
 import run.endive.codegen.CodegenUtils;
 import run.endive.codegen.ModuleInterfaceCodegen;
+import run.endive.compiler.ExecutionProfile;
 import run.endive.compiler.MethodPrefixer;
+import run.endive.compiler.MethodSplittingOptions;
 import run.endive.compiler.internal.ByteClassCollector;
 import run.endive.compiler.internal.Compiler;
 import run.endive.compiler.internal.InterpretableFunctions;
@@ -62,6 +64,17 @@ public class Generator {
     public Set<Integer> generateResources() throws IOException {
         var module = Parser.parse(config.wasmFile());
         var machineName = config.name() + "Machine";
+        ExecutionProfile profile =
+                config.profileFile() != null
+                        ? ExecutionProfile.load(config.profileFile())
+                        : null;
+        MethodSplittingOptions splittingOptions =
+                config.methodSplitting()
+                        ? MethodSplittingOptions.builder()
+                                .withEnabled(true)
+                                .withExecutionProfile(profile)
+                                .build()
+                        : MethodSplittingOptions.disabled();
         var compiler =
                 Compiler.builder(module)
                         .withClassName(machineName)
@@ -69,7 +82,7 @@ public class Generator {
                         .withInterpreterFallback(config.interpreterFallback())
                         .withInterpretedFunctions(config.interpretedFunctions())
                         .withMethodPrefixer(loadMethodPrefixer(config.methodPrefixer()))
-                        .withMethodSplitting(config.methodSplitting())
+                        .withMethodSplitting(splittingOptions)
                         .build();
         var result = compiler.compile();
 

@@ -95,7 +95,8 @@ public final class MachineFactoryCompiler {
         private final WasmModule module;
         private final run.endive.compiler.internal.Compiler.Builder compilerBuilder;
         private Cache cache;
-        private boolean methodSplitting;
+        private MethodSplittingOptions methodSplittingOptions = MethodSplittingOptions.disabled();
+        private ProfileCollector profileCollector;
 
         private Builder(WasmModule module) {
             this.module = module;
@@ -133,8 +134,40 @@ public final class MachineFactoryCompiler {
 
         /** Splits functions too large for the JVM to JIT into smaller methods. Experimental. */
         public Builder withMethodSplitting(boolean methodSplitting) {
-            compilerBuilder.withMethodSplitting(methodSplitting);
-            this.methodSplitting = methodSplitting;
+            this.methodSplittingOptions =
+                    methodSplitting
+                            ? this.methodSplittingOptions.toBuilder().withEnabled(true).build()
+                            : MethodSplittingOptions.disabled();
+            compilerBuilder.withMethodSplitting(this.methodSplittingOptions);
+            return this;
+        }
+
+        /** Configures profile-guided / size-aware method splitting options. */
+        public Builder withMethodSplitting(MethodSplittingOptions options) {
+            this.methodSplittingOptions =
+                    options != null ? options : MethodSplittingOptions.disabled();
+            compilerBuilder.withMethodSplitting(this.methodSplittingOptions);
+            return this;
+        }
+
+        /** Supplies an {@link ExecutionProfile} and enables profile-guided method splitting. */
+        public Builder withExecutionProfile(ExecutionProfile profile) {
+            this.methodSplittingOptions =
+                    this.methodSplittingOptions.toBuilder()
+                            .withEnabled(true)
+                            .withExecutionProfile(profile)
+                            .build();
+            compilerBuilder.withMethodSplitting(this.methodSplittingOptions);
+            return this;
+        }
+
+        /**
+         * Instruments candidate functions to collect block and edge execution counts into {@code
+         * profileCollector}. Bypasses the class cache so instrumented classes are never cached.
+         */
+        public Builder withProfileCollector(ProfileCollector profileCollector) {
+            compilerBuilder.withProfileCollector(profileCollector);
+            this.profileCollector = profileCollector;
             return this;
         }
 
@@ -161,8 +194,9 @@ public final class MachineFactoryCompiler {
             try {
 
                 // Can we load the byte codes from the cache?
-                var useCache = cache != null && module.digest() != null;
-                var cacheKey = methodSplitting ? "split-" + module.digest() : module.digest();
+                var useCache = cache != null && module.digest() != null && profileCollector == null;
+                var suffix = methodSplittingOptions.cacheKeySuffix();
+                var cacheKey = suffix.isEmpty() ? module.digest() : suffix + "-" + module.digest();
                 if (useCache) {
                     byte[] cachedData = cache.get(cacheKey);
                     if (cachedData != null) {

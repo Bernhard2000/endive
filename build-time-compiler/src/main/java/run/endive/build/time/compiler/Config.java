@@ -53,6 +53,11 @@ public final class Config {
     private final boolean methodSplitting;
 
     /**
+     * optional PGO execution profile JSON path used when method splitting is enabled
+     */
+    private final Path profileFile;
+
+    /**
      * the fully qualified name of the user's class for which to generate module interface wrappers
      */
     private final String moduleInterface;
@@ -72,6 +77,7 @@ public final class Config {
             Set<Integer> interpretedFunctions,
             String methodPrefixer,
             boolean methodSplitting,
+            Path profileFile,
             String moduleInterface,
             List<String> redlineTargets) {
         this.wasmFile = wasmFile;
@@ -83,6 +89,7 @@ public final class Config {
         this.interpretedFunctions = interpretedFunctions;
         this.methodPrefixer = methodPrefixer;
         this.methodSplitting = methodSplitting;
+        this.profileFile = profileFile;
         this.moduleInterface = moduleInterface;
         this.redlineTargets = redlineTargets;
     }
@@ -121,6 +128,10 @@ public final class Config {
 
     public boolean methodSplitting() {
         return methodSplitting;
+    }
+
+    public Path profileFile() {
+        return profileFile;
     }
 
     public String moduleInterface() {
@@ -165,6 +176,7 @@ public final class Config {
         private Set<Integer> interpretedFunctions;
         private String methodPrefixer;
         private boolean methodSplitting;
+        private Path profileFile;
         private String moduleInterface;
         private List<String> redlineTargets = List.of();
 
@@ -215,6 +227,11 @@ public final class Config {
             return this;
         }
 
+        public Builder withProfileFile(Path profileFile) {
+            this.profileFile = profileFile;
+            return this;
+        }
+
         public Builder withModuleInterface(String moduleInterface) {
             this.moduleInterface = moduleInterface;
             return this;
@@ -236,6 +253,7 @@ public final class Config {
                     interpretedFunctions,
                     methodPrefixer,
                     methodSplitting,
+                    profileFile,
                     moduleInterface,
                     redlineTargets);
         }
