@@ -1,0 +1,9 @@
+1.07 lua:Bounce {"label":"x_best","compile_ms":1157.9,"first_ms":154.75,"median_ms":12.73,"min_ms":12.59,"stdout_fnv":"12352c024010401a","n":855,"all":[154.75,90.65,85.17,60.70,57.15,54.07,53
+1.21 lua:Bounce {"label":"x_best_i7k","compile_ms":1171.2,"first_ms":141.42,"median_ms":9.05,"min_ms":8.98,"stdout_fnv":"12352c024010401a","n":1214,"all":[141.42,66.89,45.04,31.47,24.76,21.84
+1.57 lua:Bounce {"label":"x_coldexit_i7k_hub","compile_ms":1165.0,"first_ms":130.59,"median_ms":9.02,"min_ms":8.79,"stdout_fnv":"12352c024010401a","n":1233,"all":[130.59,59.72,43.45,32.55,24.
+2.06 lua:Queens {"label":"x_best","compile_ms":1179.4,"first_ms":121.99,"median_ms":9.72,"min_ms":9.63,"stdout_fnv":"f6167b2bc83cc1c5","n":1105,"all":[121.99,82.87,75.21,73.79,40.02,23.88,22.
+2.04 lua:Queens {"label":"x_best_i7k","compile_ms":1291.1,"first_ms":102.32,"median_ms":7.37,"min_ms":7.31,"stdout_fnv":"f6167b2bc83cc1c5","n":1515,"all":[102.32,44.96,45.08,23.04,15.21,14.95
+1.96 lua:Queens {"label":"x_coldexit_i7k_hub","compile_ms":1155.2,"first_ms":97.79,"median_ms":7.21,"min_ms":7.04,"stdout_fnv":"f6167b2bc83cc1c5","n":1553,"all":[97.79,42.38,33.68,26.62,15.63
+2.45 lua:Sieve {"label":"x_best","compile_ms":1225.4,"first_ms":92.04,"median_ms":4.90,"min_ms":4.87,"stdout_fnv":"5883acc96c1c7092","n":2000,"all":[92.04,45.14,41.51,41.38,39.37,38.35,40.80
+2.40 lua:Sieve {"label":"x_best_i7k","compile_ms":1168.4,"first_ms":79.72,"median_ms":3.73,"min_ms":3.69,"stdout_fnv":"5883acc96c1c7092","n":2000,"all":[79.72,27.64,19.29,21.36,14.08,10.87,9
+2.48 lua:Sieve {"label":"x_coldexit_i7k_hub","compile_ms":1168.6,"first_ms":83.12,"median_ms":3.13,"min_ms":3.10,"stdout_fnv":"5883acc96c1c7092","n":2000,"all":[83.12,19.99,22.06,12.21,14.09

@@ -1,0 +1,8 @@
+Bounce "label":"xval_pgo_default" median=:17.30
+Bounce "label":"xval_pgo_i7k_hub" median=:16.44
+Bounce "label":"xval_x_coldexit_i7k_hub" median=:17.40
+Bounce "label":"xval_cold8k_i7k_hub" median=:8.80
+Queens "label":"xval_pgo_default" median=:11.11
+Queens "label":"xval_pgo_i7k_hub" median=:10.22
+Queens "label":"xval_x_coldexit_i7k_hub" median=:9.04
+Queens "label":"xval_cold8k_i7k_hub" median=:7.29

@@ -1,0 +1,25 @@
+# /tmp/claude-1000/-home-bernhard-Dokumente-MasterThesis-Endive-endive-pgo-splitting/d475b00f-62f2-4d47-ac28-b00536ce8a86/scratchpad/jit/i8080_ba.xml: 78 tasks over 49 generated methods
+# totals: {'c2_tasks': 23, 'c2_ok': 23, 'c2_helper_fail': 397, 'c2_helper_ok': 265, 'c2_fail:retry without subsuming loads': 3}
+chunk73_func_4               L4          bc=   846 start=   0.56s done=0.59s dur= 0.03s ok=True nm=  9352 inl=  7372 helperOK=  34 helperFAIL=  12 [low call site frequency:12] FAIL retry without subsuming loads
+chunk73_func_4               L4          bc=   846 start=   1.54s done=1.58s dur= 0.03s ok=True nm=  9352 inl=  5996 helperOK=  32 helperFAIL=  26 [low call site frequency:26] FAIL retry without subsuming loads
+chunk73_func_4               L4          bc=   846 start=   1.63s done=1.68s dur= 0.05s ok=True nm= 14512 inl= 12094 helperOK=  54 helperFAIL=   4 [low call site frequency:4] FAIL retry without subsuming loads
+chunk1_func_4                L4          bc=  3170 start=   0.56s done=0.58s dur= 0.02s ok=True nm= 11528 inl=  1361 helperOK=   5 helperFAIL=   1 [low call site frequency:1] 
+chunk1_func_4                L4          bc=  3170 start=   1.54s done=1.55s dur= 0.01s ok=True nm=  5808 inl=     0 helperOK=   0 helperFAIL=  14 [low call site frequency:14] 
+func_5                       L4          bc=    95 start=   1.58s done=1.59s dur= 0.01s ok=True nm=  5096 inl=  2885 helperOK=   9 helperFAIL=   0 [] 
+func_18                      L4          bc=    94 start=   1.61s done=1.63s dur= 0.01s ok=True nm=  5344 inl=  3244 helperOK=  10 helperFAIL=   0 [] 
+func_16                      L4          bc=   118 start=   1.60s done=1.61s dur= 0.01s ok=True nm=  5888 inl=  3190 helperOK=  10 helperFAIL=   0 [] 
+func_21                      L4          bc=    95 start=   1.63s done=1.64s dur= 0.01s ok=True nm=  5096 inl=  2885 helperOK=   9 helperFAIL=   0 [] 
+func_20                      L4          bc=    95 start=   1.62s done=1.63s dur= 0.01s ok=True nm=  4880 inl=  2541 helperOK=   8 helperFAIL=   0 [] 
+chunk3_func_4                L4          bc=   173 start=   1.59s done=1.6s dur= 0.01s ok=True nm=  5144 inl=  3042 helperOK=  12 helperFAIL=   0 [] 
+func_15                      L4          bc=    95 start=   0.56s done=0.57s dur= 0.01s ok=True nm=  5440 inl=  2885 helperOK=   9 helperFAIL=   0 [] 
+chunk4_func_4                L4          bc=   166 start=   1.58s done=1.59s dur= 0.01s ok=True nm=  5488 inl=  2639 helperOK=  10 helperFAIL=   0 [] 
+func_9                       L4          bc=   104 start=   0.56s done=0.57s dur= 0.00s ok=True nm=   632 inl=   114 helperOK=   2 helperFAIL=   0 [] 
+func_4                       L4 OSR@9    bc=  2771 start=   0.57s done=0.58s dur= 0.00s ok=True nm=   488 inl=    26 helperOK=   0 helperFAIL=   0 [] 
+func_4                       L4 OSR@9    bc=  2771 start=   1.55s done=1.71s dur= 0.17s ok=True nm= 39360 inl=  9017 helperOK=  22 helperFAIL= 135 [low call site frequency:135] 
+func_4                       L4          bc=  2771 start=   1.71s done=1.81s dur= 0.09s ok=True nm= 24816 inl=  5208 helperOK=   0 helperFAIL= 205 [low call site frequency:205] 
+func_8                       L4          bc=   105 start=   0.66s done=0.67s dur= 0.00s ok=True nm=  1264 inl=   515 helperOK=   5 helperFAIL=   0 [] 
+func_8                       L4          bc=   105 start=   1.78s done=1.78s dur= 0.00s ok=True nm=  1208 inl=   515 helperOK=   5 helperFAIL=   0 [] 
+func_13                      L4          bc=   113 start=   1.65s done=1.65s dur= 0.00s ok=True nm=   784 inl=   206 helperOK=   4 helperFAIL=   0 [] 
+chunk2_func_4                L4          bc=   189 start=   1.59s done=1.62s dur= 0.03s ok=True nm=  9464 inl=  4624 helperOK=  18 helperFAIL=   0 [] 
+func_14                      L4          bc=   149 start=   1.64s done=1.65s dur= 0.00s ok=True nm=   816 inl=   166 helperOK=   3 helperFAIL=   0 [] 
+func_12                      L4          bc=   125 start=   2.66s done=2.66s dur= 0.00s ok=True nm=   816 inl=   217 helperOK=   4 helperFAIL=   0 [] 

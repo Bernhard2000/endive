@@ -1,0 +1,11 @@
+S=/tmp/claude-1000/-home-bernhard-Dokumente-MasterThesis-Endive-endive-pgo-splitting/d475b00f-62f2-4d47-ac28-b00536ce8a86/scratchpad
+M=$HOME/.m2/repository/org/ow2/asm
+ASM=$M/asm/9.11.1/asm-9.11.1.jar:$M/asm-analysis/9.11.1/asm-analysis-9.11.1.jar:$M/asm-commons/9.11.1/asm-commons-9.11.1.jar:$M/asm-tree/9.11.1/asm-tree-9.11.1.jar:$M/asm-util/9.11.1/asm-util-9.11.1.jar
+mkcp() { local r=$1; echo "$HOME/.m2/repository/run/endive/annotations/999-SNAPSHOT/annotations-999-SNAPSHOT.jar:$r/log/target/classes:$r/wasm/target/classes:$r/runtime/target/classes:$r/compiler/target/classes:$r/wasi/target/classes:$ASM"; }
+PGO=/home/bernhard/Dokumente/MasterThesis/Endive/endive-pgo-splitting
+UP=$S/upstream
+CP_PGO=$(mkcp $PGO)
+CP_UP=$(mkcp $UP)
+W=/home/bernhard/Dokumente/MasterThesis/gitlab/experimental/endive-benchmark/wasi_exec
+AW=/home/bernhard/Dokumente/MasterThesis/gitlab/experimental/awfy/benchmarks
+CP_DBG=$(mkcp $S/pgodbg)

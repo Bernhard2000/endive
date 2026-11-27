@@ -1,0 +1,178 @@
+diff --git a/compiler/src/main/java/run/endive/compiler/internal/MethodSplitter.java b/compiler/src/main/java/run/endive/compiler/internal/MethodSplitter.java
+index f62709b8..9d409ee5 100644
+--- a/compiler/src/main/java/run/endive/compiler/internal/MethodSplitter.java
++++ b/compiler/src/main/java/run/endive/compiler/internal/MethodSplitter.java
+@@ -249,6 +249,10 @@ final class MethodSplitter {
+         if (overHugeLimit && splitter.canSplitDirect()) {
+             int[] starts = splitter.planDirectWithProfile(branches, cfg, funcProfile, limit);
+             if (starts != null) {
++                if (System.getProperty("endive.pgoDebug") != null) {
++                    System.err.println("PGODBG func=" + cfg.funcId + " DIRECT chunks=" + starts.length
++                            + " bytes=" + cfg.totalBytes);
++                }
+                 return new Plan(
+                         cfg.totalBytes,
+                         false,
+@@ -293,6 +297,12 @@ final class MethodSplitter {
+             int limit,
+             boolean requireResidentColdOnly) {
+         PgoPartitioner partitioner = new PgoPartitioner(cfg, funcProfile, options);
++        if (System.getProperty("endive.pgoDebugSupers") != null) {
++            partitioner.debugSupers(Integer.getInteger("endive.pgoDebugSupers", 12));
++            for (double fr : new double[] {0.1, 0.01, 0.001}) {
++                partitioner.debugHotSetPrice(fr);
++            }
++        }
+         int coldLimit =
+                 options.coldChunkLimit() > 0 ? Math.max(options.coldChunkLimit(), limit) : limit;
+         int[] rungs = {
+@@ -349,6 +359,9 @@ final class MethodSplitter {
+                     }
+                 }
+                 if (ok) {
++                    if (System.getProperty("endive.pgoDebug") != null) {
++                        PgoDebug.dump(cfg, res, funcProfile, rungBudget, resident, sizes);
++                    }
+                     return new Plan(
+                             cfg.totalBytes,
+                             true,
+diff --git a/compiler/src/main/java/run/endive/compiler/internal/PgoPartitioner.java b/compiler/src/main/java/run/endive/compiler/internal/PgoPartitioner.java
+index c263f23c..12e0ed2c 100644
+--- a/compiler/src/main/java/run/endive/compiler/internal/PgoPartitioner.java
++++ b/compiler/src/main/java/run/endive/compiler/internal/PgoPartitioner.java
+@@ -101,6 +101,14 @@ final class PgoPartitioner {
+         }
+     }
+ 
++    // Investigation knobs (scratch worktree only).
++    static final double HOT_TRIM = Double.parseDouble(System.getProperty("pgo.x.hotTrim", "0"));
++    static final boolean COLD_EXIT_SHARED = Boolean.getBoolean("pgo.x.coldExitShared");
++    static final double COLD_EXIT_FRAC =
++            Double.parseDouble(System.getProperty("pgo.x.coldExitFrac", "0.001"));
++    static final boolean TRACE = Boolean.getBoolean("pgo.x.trace");
++    static final boolean INLINE_EXECUTED_ONLY = Boolean.getBoolean("pgo.x.inlineExecOnly");
++
+     private final SplitterCfg cfg;
+     private final ExecutionProfile.FunctionProfile profile;
+     private final MethodSplittingOptions options;
+@@ -258,6 +266,39 @@ final class PgoPartitioner {
+         this.superRpo = computeSuperRpo();
+     }
+ 
++    void debugSupers(int topN) {
++        Integer[] ord = new Integer[numSuper];
++        for (int g = 0; g < numSuper; g++) ord[g] = g;
++        Arrays.sort(ord, (a, b) -> Long.compare(superMaxCount[b], superMaxCount[a]));
++        System.err.println("PGODBG supers=" + numSuper + " blocks=" + cfg.blocks.length);
++        for (int i = 0; i < Math.min(topN, numSuper); i++) {
++            int g = ord[i];
++            StringBuilder ids = new StringBuilder();
++            for (int k = 0; k < Math.min(6, superBlocks[g].length); k++) ids.append(superBlocks[g][k]).append(',');
++            System.err.println(String.format(java.util.Locale.ROOT,
++                    "PGODBG   super%d bytes=%d blocks=%d loop=%b cold=%b max=%d first=[%s] adjDeg=%d",
++                    g, superBytes[g], superBlocks[g].length, superLoopHeader[g], superObservedCold[g],
++                    superMaxCount[g], ids, superAdj.get(g).size()));
++        }
++    }
++
++    void debugHotSetPrice(double frac) {
++        List<Integer> hot = new ArrayList<>();
++        int raw = 0;
++        for (int b = 0; b < cfg.blocks.length; b++) {
++            if (cfg.blocks[b].reachable && blockCounts[b] >= frac * funcHottest && blockCounts[b] > 0) {
++                hot.add(b);
++                raw += cfg.blocks[b].bytes;
++            }
++        }
++        ChunkPlan p = priceBlocks(0, hot, false);
++        int exits = p.exitStores.size();
++        System.err.println(String.format(java.util.Locale.ROOT,
++                "PGODBG hotset(>=%.3f) blocks=%d rawBytes=%d priced=%d inlineBytes=%d exits=%d entries=%d loads=%d stores=%d",
++                frac, hot.size(), raw, p.estimatedBytes, p.inlineBytes, exits, p.entries.length,
++                p.loads.cardinality(), p.stores.cardinality()));
++    }
++
+     /** Partitions the CFG for a given hot budget and cold budget. Returns null if <2 chunks. */
+     Result partition(int hotBudget, int coldBudget) {
+         int[] assign = new int[numSuper];
+@@ -500,6 +541,10 @@ final class PgoPartitioner {
+                 if (!cold && superObservedCold[cand]) {
+                     continue;
+                 }
++                if (!cold && hasProfile && HOT_TRIM > 0 && id == 0
++                        && superMaxCount[cand] < HOT_TRIM * funcHottest) {
++                    continue;
++                }
+                 double density = e.getValue() / Math.max(1.0, superBytes[cand]);
+                 if (density > bestDensity) {
+                     bestDensity = density;
+@@ -512,7 +557,14 @@ final class PgoPartitioner {
+             frontier.remove(best);
+             list.add(best);
+             assign[best] = id;
+-            if (!fits(priceSupers(id, list, cold), hotBudget, coldBudget)) {
++            ChunkPlan dbgP = priceSupers(id, list, cold);
++            if (TRACE && id == 0 && superMaxCount[best] > funcHottest / 1000) {
++                System.err.println(String.format(java.util.Locale.ROOT,
++                        "PGOTRACE budget=%d add super%d(b%d) bytes=%d max=%d density=%.1f -> est=%d inl=%d exits=%d fits=%b",
++                        hotBudget, best, superBlocks[best][0], superBytes[best], superMaxCount[best], bestDensity,
++                        dbgP.estimatedBytes, dbgP.inlineBytes, dbgP.exitStores.size(), fits(dbgP, hotBudget, coldBudget)));
++            }
++            if (!fits(dbgP, hotBudget, coldBudget)) {
+                 list.subList(list.size() - 1, list.size()).clear();
+                 assign[best] = -1;
+                 continue;
+@@ -824,7 +876,7 @@ final class PgoPartitioner {
+         for (int b : ordered) {
+             var blk = cfg.blocks[b];
+             bodyBytes += blk.bytes;
+-            if (!cold) {
++            if (!cold && (!INLINE_EXECUTED_ONLY || !hasProfile || blockCounts[b] > 0)) {
+                 inlineCharge += blk.inlineCharge;
+             }
+             memSites += blk.memorySites;
+@@ -849,9 +901,31 @@ final class PgoPartitioner {
+         for (var es : exitStores.values()) {
+             es.and(writes);
+         }
++        if (COLD_EXIT_SHARED && hasProfile) {
++            // Exits never taken in the profile use the shared union store tail.
++            for (var it = exitStores.entrySet().iterator(); it.hasNext(); ) {
++                var e = it.next();
++                long w = 0;
++                for (int p2 : cfg.blocks[e.getKey()].predecessors) {
++                    if (inside.get(p2)) {
++                        w += edgeWeight(p2, e.getKey());
++                    }
++                }
++                if (w <= COLD_EXIT_FRAC * pieceHottest) {
++                    e.setValue(null);
++                }
++            }
++        }
+ 
+         BitSet stores = (BitSet) writes.clone();
+         stores.and(exitLive);
++        if (COLD_EXIT_SHARED && hasProfile) {
++            for (var e : exitStores.entrySet()) {
++                if (e.getValue() == null) {
++                    e.setValue((BitSet) stores.clone());
++                }
++            }
++        }
+ 
+         BitSet loads = new BitSet(cfg.totalLocals);
+         for (int e : entries) {
+@@ -908,6 +982,12 @@ final class PgoPartitioner {
+                         + 10 * entryChain.size()
+                         + 3 * brokenFallthroughs;
+ 
++        if (TRACE && exitStores.size() > 200 && id == 0) {
++            System.err.println("PGOBREAK body=" + bodyBytes + " entrySwitch=" + entrySwitchBytes
++                    + " entrySpill=" + entrySpillLoadBytes + " loads=" + abiLoads + " stores=" + abiStores
++                    + " exitStubs=" + exitStubBytes + " extraExitStores=" + extraExitStoreBytes
++                    + " chain=" + entryChain.size() + " broken=" + brokenFallthroughs);
++        }
+         boolean limited =
+                 options.inlineHeat() <= 0.0
+                         || (!cold

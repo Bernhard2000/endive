@@ -1,0 +1,6 @@
+0.79 lua:Bounce {"label":"noprof_i7k_hub","compile_ms":1139.7,"first_ms":149.50,"median_ms":8.93,"min_ms":8.87,"stdout_fnv":"12352c024010401a","n":1223,"all":[149.50,62.93,49.56,33.82,23.55,3
+0.82 lua:Queens {"label":"noprof_i7k_hub","compile_ms":1104.8,"first_ms":135.71,"median_ms":7.19,"min_ms":7.13,"stdout_fnv":"f6167b2bc83cc1c5","n":1532,"all":[135.71,65.82,52.20,22.81,16.90,1
+1.73 lua:Sieve {"label":"noprof_i7k_hub","compile_ms":1176.6,"first_ms":94.25,"median_ms":3.36,"min_ms":3.32,"stdout_fnv":"5883acc96c1c7092","n":2000,"all":[94.25,35.97,28.86,22.32,11.03,12.
+1.84 binjgb {"label":"noprof_i7k_hub","compile_ms":1028.4,"first_ms":777.85,"median_ms":375.75,"min_ms":371.06,"stdout_fnv":"68e8e927fd725742","n":31,"all":[777.85,452.40,489.13,380.25,38
+1.78 qjs:Bounce {"label":"noprof_i7k_hub","compile_ms":1868.7,"first_ms":514.68,"median_ms":45.15,"min_ms":44.77,"stdout_fnv":"99d7d2db9cdb30","n":231,"all":[514.68,293.86,139.46,129.06,119.1
+1.88 sqlite {"label":"noprof_i7k_hub","compile_ms":3460.3,"first_ms":1400.33,"median_ms":582.56,"min_ms":576.48,"stdout_fnv":"555d05f586b5503e","n":19,"all":[1400.33,755.93,589.61,592.16,

@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Endive PGO Method Splitting &amp; Pure-Endive Profiling Plan</title>
+<style>
+:root {
+  --ink: #1a1a1a; --muted: #555; --rule: #d8d8d8; --bg: #fafaf8;
+  --panel: #ffffff; --code-bg: #f1f1ed;
+  --blue: #1b6ca8; --green: #2e7d32; --amber: #9a6700; --red: #b03a2e; --purple: #6a3d9a;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.62 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+main { max-width: 72rem; margin: 0 auto; padding: 2.5rem 1.5rem 5rem; }
+header { border-bottom: 2px solid var(--ink); padding-bottom: 1.2rem; margin-bottom: 2rem; }
+h1 { font-size: 1.95rem; line-height: 1.2; margin: 0 0 .4rem; }
+h2 { font-size: 1.32rem; margin: 2.6rem 0 .8rem; padding-bottom: .3rem; border-bottom: 1px solid var(--rule); }
+h3 { font-size: 1.04rem; margin: 1.6rem 0 .5rem; }
+p { margin: .75rem 0; }
+.sub { color: var(--muted); font-size: .96rem; margin: 0; }
+.meta { color: var(--muted); font-size: .83rem; margin-top: .7rem; font-family: ui-monospace, Menlo, monospace; }
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .84em; background: var(--code-bg); padding: .1em .32em; border-radius: 3px;
+}
+pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem;
+  background: #f4f4f0; border: 1px solid var(--rule); border-radius: 5px;
+  padding: .85rem 1rem; overflow-x: auto; line-height: 1.45;
+}
+table {
+  border-collapse: collapse; width: 100%; margin: 1rem 0 1.4rem;
+  font-size: .86rem; font-variant-numeric: tabular-nums;
+}
+th, td { text-align: left; padding: .48rem .6rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th {
+  font-size: .74rem; text-transform: uppercase; letter-spacing: .05em;
+  color: var(--muted); border-bottom: 1.5px solid var(--ink); background: #f6f6f2;
+}
+td.num, th.num { text-align: right; white-space: nowrap; }
+tbody tr:hover { background: #f3f3ef; }
+.badge {
+  display: inline-block; font-size: .7rem; font-weight: 650; text-transform: uppercase;
+  letter-spacing: .04em; padding: .14em .48em; border-radius: 3px; white-space: nowrap;
+}
+.badge.done { background: #e8f5e9; color: var(--green); border: 1px solid #b9dfbc; }
+.badge.prog { background: #eef4fa; color: var(--blue); border: 1px solid #bdd6ec; }
+.badge.plan { background: #fef7e0; color: var(--amber); border: 1px solid #f0d799; }
+.badge.drop { background: #f3eaf9; color: var(--purple); border: 1px solid #d7bce9; }
+.badge.warn { background: #fdecea; color: var(--red); border: 1px solid #f5c2be; }
+.callout {
+  border-left: 3.5px solid var(--ink); background: var(--panel);
+  padding: .85rem 1.1rem; margin: 1.2rem 0; border-radius: 0 5px 5px 0;
+  box-shadow: 0 1px 2px rgba(0,0,0,.03);
+}
+.callout.info { border-left-color: var(--blue); background: #fafcfe; }
+.callout.good { border-left-color: var(--green); background: #fafefa; }
+.callout.amber { border-left-color: var(--amber); background: #fffdf7; }
+.callout.warn { border-left-color: var(--red); background: #fffbfa; }
+.cards {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: .85rem; margin: 1.3rem 0;
+}
+.card {
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: .85rem 1rem;
+}
+.card .k { font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.card .v { font-size: 1.35rem; font-weight: 660; margin: .2rem 0 .12rem; }
+.card .n { font-size: .78rem; color: var(--muted); line-height: 1.4; }
+.fig {
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 6px;
+  padding: 1rem 1.2rem; margin: 1.2rem 0 1.6rem;
+}
+.fig .cap { font-size: .82rem; color: var(--muted); margin-top: .55rem; }
+.fig svg { display: block; width: 100%; height: auto; }
+ul, ol { margin: .5rem 0; padding-left: 1.4rem; }
+li { margin: .3rem 0; }
+.toc {
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 6px;
+  padding: .95rem 1.2rem; margin: 1.2rem 0 1.8rem; font-size: .9rem;
+}
+.toc ol { margin: 0; padding-left: 1.3rem; columns: 2; column-gap: 2rem; }
+footer { margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--rule); font-size: .82rem; color: var(--muted); }
+@media (max-width: 720px) { .toc ol { columns: 1; } }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <h1>Endive PGO Method Splitting &amp; Pure-Endive Profiling</h1>
+  <p class="sub">Living implementation plan, architectural mapping, findings, and limitations for porting PGO splitting from <code>gitlab/experimental</code> into upstream Endive&rsquo;s <code>MethodSplitter</code>.</p>
+  <p class="meta">Upstream base: <code>8007f554</code> (<code>bytecodealliance/endive</code> <code>main</code>) &middot; Working branch: <code>pgo-splitting</code> &middot; Java 11 target &middot; Status: Complete (Phases 1&ndash;6 &amp; local benchmarks done)</p>
+</header>
+
+<div class="cards">
+  <div class="card">
+    <div class="k">WASI Parity Gate</div>
+    <div class="v">20 / 20 Pass</div>
+    <div class="n">100% bit-exact WASI stdout across <code>lua</code>, <code>quickjs</code>, <code>sqlite</code>, <code>i8080</code> &times; 5 compilation modes + <code>ProfileCollector</code>.</div>
+  </div>
+  <div class="card">
+    <div class="k">Exec &gt;8 KB / Interp</div>
+    <div class="v">0 / 0 (PGO)</div>
+    <div class="n"><code>pgo_default</code> clears every executed &gt;8 KB root and eliminates all &gt;64 KB interpreted fallbacks (including QuickJS &amp; SQLite).</div>
+  </div>
+  <div class="card">
+    <div class="k">Resident &amp; Method Cut</div>
+    <div class="v">-16% to -67%</div>
+    <div class="n">Vs. stock blind splitting, PGO emits 16%&ndash;67% fewer JVM methods and keeps 68%&ndash;80% of split functions in resident Chunk 0.</div>
+  </div>
+  <div class="card">
+    <div class="k">Local Speedups (Light Load)</div>
+    <div class="v">Up to 27.3&times;</div>
+    <div class="n">Measured at 1-min load <code>0.59 &rarr; 2.02</code> (&lt; 2.5): SQLite <code>27.3&times;</code>, i8080 <code>10.75&times;</code>, Lua AWFY <code>3.7&ndash;5.1&times;</code>, binjgb <code>4.86&times;</code>, QJS AWFY <code>2.0&ndash;2.9&times;</code>.</div>
+  </div>
+</div>
+
+<nav class="toc">
+  <ol>
+    <li><a href="#s1">Upstream Baseline vs Binaryen PGO Splitter</a></li>
+    <li><a href="#s2">Pure-Endive Instrumentation &amp; Profile Gathering</a></li>
+    <li><a href="#s3">Planned Features &amp; Implementation Checklist</a></li>
+    <li><a href="#s4">Architecture of the Ported PGO Splitter</a></li>
+    <li><a href="#s5">Static Bytecode Census &amp; Correctness</a></li>
+    <li><a href="#s6">Short Local Benchmarks (Load-Gated)</a></li>
+    <li><a href="#s7">Findings &amp; Limitations</a></li>
+  </ol>
+</nav>
+
+<h2 id="s1">1. Upstream Baseline vs Binaryen PGO Splitter</h2>
+
+<p>Fresh upstream Endive (<code>8007f554</code>) already includes <code>MethodSplitter.java</code> (PR #270 lineage), which performs profile-blind bytecode splitting above <code>endive.hugeMethodLimit</code> (default 8,000 B, capped at 48,000 B). Comparing upstream <code>MethodSplitter</code> against <code>gitlab/experimental</code>&rsquo;s Binaryen PGO splitting (including the 2026-11-26 glue-reduction &amp; default-promotion commits <code>44f05cfe</code> and <code>f4308d41</code>) identifies both the high-value optimizations to port and the Wasm-specific mechanisms that are unnecessary when splitting inside Endive.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Feature / Mechanism</th>
+      <th><code>experimental</code> (Binaryen)</th>
+      <th>Upstream Endive (<code>8007f554</code>)</th>
+      <th>Target Port (<code>pgo-splitting</code>)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Partitioning unit</strong></td>
+      <td>Wasm AST / Relooper CFG blocks</td>
+      <td><code>CompilerInstruction</code> linear bytecode windows</td>
+      <td><span class="badge prog">Port</span> <code>SplitterCfg</code> basic blocks &amp; exact edges</td>
+    </tr>
+    <tr>
+      <td><strong>Hotness guidance</strong></td>
+      <td>Edge-tracing PGO profile (11-stage ladder + weighted frontier growth)</td>
+      <td>None (blind greedy size cuts)</td>
+      <td><span class="badge prog">Port</span> Pure-Endive block/edge counts + hot loop seed + 4-pass refinement</td>
+    </tr>
+    <tr>
+      <td><strong>Local liveness</strong></td>
+      <td><code>RegionFlow</code> / CFG liveness (<code>loads</code> &amp; <code>stores</code> pruned)</td>
+      <td>Syntactic <code>localsUsed</code> scan over slice; loads/stores ALL touched locals</td>
+      <td><span class="badge prog">Port</span> Backward dataflow <code>liveIn</code>/<code>liveOut</code> + chunk-private local exclusion</td>
+    </tr>
+    <tr>
+      <td><strong>Resident hot path</strong></td>
+      <td>Direct region outlining keeps hot root inline; trampoline uses separate driver</td>
+      <td>Trampoline always allocates <code>long[]</code> &amp; loops in driver</td>
+      <td><span class="badge prog">Port</span> Resident Chunk 0 in <code>func_N</code> with lazy <code>long[]</code> frame on cold exit</td>
+    </tr>
+    <tr>
+      <td><strong>Cold packing</strong></td>
+      <td><code>cold-limit@60000</code> packs observed-zero blocks separately</td>
+      <td>All chunks share 8,000 B cap (cold code splits into many tiny chunks)</td>
+      <td><span class="badge prog">Port</span> Observed-zero blocks packed up to <code>coldChunkLimit</code> (48,000 B)</td>
+    </tr>
+    <tr>
+      <td><strong>Exit store-backs</strong></td>
+      <td>Exit-specific hot stores; zero-store on <code>return</code></td>
+      <td>Single union exit stores all written locals even on <code>return</code></td>
+      <td><span class="badge prog">Port</span> Exit-specific stores (<code>writes &cap; liveIn[target]</code>) &amp; zero-store returns</td>
+    </tr>
+    <tr>
+      <td><strong>PC &amp; entry dispatch</strong></td>
+      <td>Packed PCs <code>(piece &lt;&lt; bits) | entry</code>; 1-entry skips switch &amp; param</td>
+      <td>1 entry per chunk (every branch target forces a new chunk!)</td>
+      <td><span class="badge prog">Port</span> Multi-entry chunks + packed PCs + <code>void</code>-return register PC</td>
+    </tr>
+    <tr>
+      <td><strong>Per-entry loads</strong></td>
+      <td>Nested hot-entry subset chain (<code>entry-loads</code>)</td>
+      <td>Unconditional union load at chunk top</td>
+      <td><span class="badge prog">Port</span> Hot-entry subset load specialization when beneficial</td>
+    </tr>
+    <tr>
+      <td><strong>Sparse <code>br_table</code></strong></td>
+      <td><code>SplitBrTable</code> binary decision tree / profile order</td>
+      <td>Always emits dense JVM <code>tableswitch</code> (even for sparse tables)</td>
+      <td><span class="badge prog">Port</span> JVM <code>lookupswitch</code> + optional profile-peeled top cases</td>
+    </tr>
+    <tr>
+      <td><strong>C2 <code>DesiredMethodLimit</code></strong></td>
+      <td><code>inline-limit</code> (230 B/mem, 100 B/global) + <code>inline-heat</code></td>
+      <td>Bytecode size only (memory-dense 6–7 KB chunks clip C2 DML)</td>
+      <td><span class="badge prog">Port</span> Configurable <code>inlineLimit</code> / <code>inlineHeat</code> + <code>coldDmlSplitting</code></td>
+    </tr>
+    <tr>
+      <td><strong>Dispatch-hub threading</strong></td>
+      <td><code>threaded@1</code> (TR2b) replicates hub into exiting pieces</td>
+      <td>Not present</td>
+      <td><span class="badge prog">Port</span> Opt-in <code>dispatchHubThreading</code> on <code>SWITCH</code> hubs</td>
+    </tr>
+    <tr>
+      <td><strong>Wasm-only workarounds</strong></td>
+      <td>Relooper, shadow-stack/owned-memory/GC frames, tuple boxing, mailbox globals, C3 function layout</td>
+      <td>Already bypassed by JVM bytecode &amp; ASM CFG</td>
+      <td><span class="badge drop">Omitted</span> Obsolete on JVM (Endive has direct JVM branches &amp; raw <code>long[]</code>)</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="s2">2. Pure-Endive Instrumentation &amp; Profile Gathering</h2>
+
+<p>The user requested pure-Endive instrumentation and profile gathering if feasible. Analyzing Endive&rsquo;s architecture shows pure-Endive profiling is not only feasible, it solves the single biggest accuracy gap in the Binaryen pipeline:</p>
+
+<ul>
+  <li><strong>Exact 1-to-1 CFG identity:</strong> In Binaryen, edge tracing ran on Wasm AST expressions before flattening/Relooper, leaving 90%+ of CFG edges in <code>SplitTrampolinePartition</code> without measured transitions (falling back to <code>min(block count)</code> proxies, 31&ndash;78&times; over-prediction in <code>TR_TRAMPOLINE_SPLIT.md</code> &sect;6). Pure-Endive instrumentation places counters directly on <code>SplitterCfg</code>&rsquo;s basic blocks and multi-successor edges, giving <strong>100% measured edge weights</strong> and exact hot-arm identification.</li>
+  <li><strong>Zero guest memory perturbation:</strong> Counters live in a single JVM <code>long[]</code> held by <code>ProfileRegistry</code> and bound to a static field <code>PROFILE_COUNTERS</code> in the compiled <code>Machine</code> class&mdash;never touching Wasm linear memory, globals, or shadow stack.</li>
+  <li><strong>Fast C2-compiled profiling (even &gt; 64 KB functions):</strong> Because <code>long[]</code> counter increments are simple ~10-byte bytecode sequences (<code>aload; iconst; dup2; laload; lconst_1; ladd; lastore</code>), any function whose instrumented bytecode exceeds <code>MAX_CHUNK_SIZE</code> (8,000 B) is automatically split by profile-free <code>MethodSplitter</code> during the profiling compile! All counters still map back to the exact unsplit <code>SplitterCfg</code> block/edge IDs.</li>
+  <li><strong>Candidate-only scope &amp; JSON persistence:</strong> By default, only non-interpreted functions above <code>MIN_INSTRUCTIONS</code> (200) without object-ref locals/signatures are instrumented, keeping overhead minimal on small helper functions. <code>ExecutionProfile</code> serializes cleanly to/from zero-dependency JSON and supports multi-run <code>merge()</code> with fail-closed validation on <code>instructionCount</code> and <code>blockStarts</code>.</li>
+</ul>
+
+<div class="callout info">
+  <p><strong>Design note on <code>InterpreterMachine.ExecutionListener</code>:</strong> Endive&rsquo;s existing <code>ExecutionListener</code> hook runs inside <code>InterpreterMachine.eval()</code>, which would force full interpreter execution (~100&times; slower on large workloads like Lua/QuickJS/SQLite). Bytecode counter instrumentation inside <code>Compiler</code> keeps profiling at full JIT speed while remaining 100% pure Endive.</p>
+</div>
+
+<h2 id="s3">3. Planned Features &amp; Implementation Checklist</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Step</th>
+      <th>Component &amp; Files</th>
+      <th>Scope / Details</th>
+      <th>Status</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>P1</strong></td>
+      <td>Upstream clone &amp; branch</td>
+      <td>Clone <code>bytecodealliance/endive</code> (<code>8007f554</code>), create <code>pgo-splitting</code>, verify baseline build &amp; tests.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P2</strong></td>
+      <td>Living HTML plan</td>
+      <td>Inspect <code>WasmClassLoader</code> / <code>WasmAnalyzer</code> / <code>Compiler</code> and author <code>pgo-splitting-plan.html</code>.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P3.1</strong></td>
+      <td><code>SplitterCfg.java</code></td>
+      <td>Basic-block CFG over <code>CompilerInstruction</code>, atomic <code>try_table</code> ranges, ASM stack frames, C2 inline-demand accounting, exact backward local liveness.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P3.2</strong></td>
+      <td><code>ExecutionProfile</code>, <code>ProfileCollector</code>, <code>ProfileRegistry</code>, <code>ProfileInstrumenter</code></td>
+      <td>Public profiling API, zero-dep JSON I/O + merge, static <code>long[] PROFILE_COUNTERS</code> injection, auto-split support for huge instrumented functions.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P3.3</strong></td>
+      <td><code>ProfileCollectorTest.java</code></td>
+      <td>Verify exact block/edge counts across loops, branches, <code>br_table</code>, auto-split &gt;8 KB functions, JSON round-trip, and drift rejection (24/24 tests pass).</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P4.1</strong></td>
+      <td><code>MethodSplittingOptions.java</code> &amp; plumbing</td>
+      <td>Public builder options wired into <code>MachineFactoryCompiler</code>, <code>Compiler</code>, <code>build-time-compiler</code>, and <code>cli</code>, with option-aware cache keys.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P4.2</strong></td>
+      <td><code>PgoPartitioner.java</code></td>
+      <td>Hot-seeded frontier growth, cold-piece packing (48 KB), 4-pass refinement, liveness-pruned sync, exit-specific stores, per-entry load chain, C2 <code>inlineLimit</code>, optional TR2b hub threading, multi-rung verification.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P4.3</strong></td>
+      <td><code>MethodSplitter.java</code> &amp; <code>PgoSplitterEmitter.java</code></td>
+      <td>Multi-entry packed PCs, compacted <code>long[]</code> frame, <code>void</code> register PC, Resident Hot Chunk 0 + lazy frame bounce, sparse <code>SWITCH</code> lowering, PGO direct split, cold-only DML splitting, legacy fallback.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P4.4</strong></td>
+      <td><code>PgoMethodSplitterTest.java</code> &amp; reactor build</td>
+      <td>Differential tests vs <code>InterpreterMachine</code> covering every mode, type (incl. <code>v128</code>), <code>try_table</code>, recursion, ASM size/verifier gates, plus full <code>cranelift_bridge.wasm</code> build.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P5.1</strong></td>
+      <td>Static bytecode census</td>
+      <td>Pure-Endive profile + 5-mode census on <code>lua_wasi</code>, <code>qjs_wasi</code>, <code>sqlite_wasi</code>, and <code>i8080_wasi</code>: 20/20 live WASI parity, 0 executed &gt;8 KB roots, 0 interpreted functions.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P5.2</strong></td>
+      <td>Load-gated short benchmarks</td>
+      <td>Executed in fresh JVMs once <code>uptime</code> dropped to <code>0.59</code> (finished at <code>2.02</code> &lt; 2.5): 5 workloads / 9 arms (Lua AWFY &amp; QJS AWFY <code>Bounce/Queens/Sieve</code>, SQLite, i8080, binjgb).</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P6</strong></td>
+      <td>Verification &amp; docs</td>
+      <td>Updated <code>compiler/METHOD_SPLITTING.md</code>, finalized <code>pgo-splitting-plan.html</code>, verified full test suite &amp; clean <code>pgo-splitting</code> git state.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="s4">4. Architecture of the Ported PGO Splitter</h2>
+
+<div class="fig">
+  <svg viewBox="0 0 920 210" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Pure-Endive PGO splitting pipeline">
+    <style>
+      .box { fill: #fff; stroke: #1a1a1a; stroke-width: 1.3; rx: 5; }
+      .hi { fill: #eef4fa; stroke: #1b6ca8; stroke-width: 1.5; rx: 5; }
+      .ok { fill: #e8f5e9; stroke: #2e7d32; stroke-width: 1.5; rx: 5; }
+      .t { font: 600 12px -apple-system, Segoe UI, sans-serif; fill: #1a1a1a; }
+      .s { font: 11px -apple-system, Segoe UI, sans-serif; fill: #555; }
+      .arr { stroke: #444; stroke-width: 1.4; fill: none; marker-end: url(#arrow); }
+    </style>
+    <defs>
+      <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#444"/>
+      </marker>
+    </defs>
+    <rect x="16" y="24" width="165" height="64" class="box"/>
+    <text x="98" y="47" text-anchor="middle" class="t">1. WasmAnalyzer</text>
+    <text x="98" y="65" text-anchor="middle" class="s">CompilerInstruction[]</text>
+    <text x="98" y="80" text-anchor="middle" class="s">+ ASM stack frames</text>
+
+    <line x1="181" y1="56" x2="215" y2="56" class="arr"/>
+
+    <rect x="217" y="24" width="180" height="64" class="hi"/>
+    <text x="307" y="47" text-anchor="middle" class="t">2. SplitterCfg</text>
+    <text x="307" y="65" text-anchor="middle" class="s">Basic blocks, edges, loops</text>
+    <text x="307" y="80" text-anchor="middle" class="s">Exact liveness + C2 charges</text>
+
+    <line x1="397" y1="56" x2="431" y2="56" class="arr"/>
+
+    <rect x="433" y="24" width="215" height="64" class="hi"/>
+    <text x="540" y="47" text-anchor="middle" class="t">3a. ProfileInstrumenter</text>
+    <text x="540" y="65" text-anchor="middle" class="s">long[] PROFILE_COUNTERS</text>
+    <text x="540" y="80" text-anchor="middle" class="s">Auto-splits &gt;8 KB while tracing</text>
+
+    <line x1="648" y1="56" x2="682" y2="56" class="arr"/>
+
+    <rect x="684" y="24" width="216" height="64" class="ok"/>
+    <text x="792" y="47" text-anchor="middle" class="t">3b. ExecutionProfile</text>
+    <text x="792" y="65" text-anchor="middle" class="s">100% CFG block &amp; edge counts</text>
+    <text x="792" y="80" text-anchor="middle" class="s">Fail-closed JSON snapshot/merge</text>
+
+    <path d="M 792 88 L 792 114 L 307 114 L 307 132" class="arr"/>
+
+    <rect x="145" y="134" width="320" height="62" class="hi"/>
+    <text x="305" y="156" text-anchor="middle" class="t">4. PgoPartitioner (Multi-Rung)</text>
+    <text x="305" y="173" text-anchor="middle" class="s">Hot-seeded frontier + 48 KB cold chunks</text>
+    <text x="305" y="188" text-anchor="middle" class="s">4-pass refine + C2 inlineLimit + TR2b option</text>
+
+    <line x1="465" y1="165" x2="505" y2="165" class="arr"/>
+
+    <rect x="507" y="134" width="340" height="62" class="ok"/>
+    <text x="677" y="156" text-anchor="middle" class="t">5. MethodSplitter Emitter</text>
+    <text x="677" y="173" text-anchor="middle" class="s">Resident Hot Chunk 0 (lazy frame) / Tight Driver</text>
+    <text x="677" y="188" text-anchor="middle" class="s">Packed PCs, exit-specific stores, sparse lookupswitch</text>
+  </svg>
+  <p class="cap"><strong>Figure 1.</strong> Pure-Endive profiling and PGO splitting pipeline inside <code>run.endive.compiler</code>.</p>
+</div>
+
+<h2 id="s5">5. Static Bytecode Census &amp; Correctness</h2>
+
+<p>Measured directly on four unsplit real WASI modules from <code>gitlab/experimental/endive-benchmark/wasi_exec/</code> using a temporary ASM 9.11.1 <code>ClassReader</code> + live <code>WasiPreview1</code> verification harness (<code>PgoCensus</code>). Every module was profiled with pure Endive (<code>ProfileCollector(Scope.CANDIDATES)</code>), compiled across five modes (<code>unsplit</code>, <code>stock_blind</code> equivalent, <code>no_profile_opt</code> structural defaults, <code>pgo_default</code>, and <code>pgo_inline7k_hub</code>), verified with ASM <code>CheckClassAdapter</code>, and checked for byte-for-byte WASI stdout parity.</p>
+
+<div class="fig">
+  <svg viewBox="0 0 920 265" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="JVM Method Count Comparison Across Workloads and Modes">
+    <style>
+      .ax { stroke: #999; stroke-width: 1; }
+      .gl { stroke: #ecece6; stroke-width: 1; }
+      .lbl { font: 12px -apple-system, Segoe UI, sans-serif; fill: #222; }
+      .sm { font: 11px -apple-system, Segoe UI, sans-serif; fill: #555; }
+      .num { font: 600 10.5px ui-monospace, Menlo, monospace; fill: #222; }
+      .b0 { fill: #8c96a0; }
+      .b1 { fill: #d97724; }
+      .b2 { fill: #4e79a7; }
+      .b3 { fill: #2e7d32; }
+    </style>
+    <text x="16" y="20" class="lbl" font-weight="600">Generated JVM Methods by Mode (fewer methods = lower code bloat &amp; fewer cross-chunk boundaries)</text>
+    <g transform="translate(560,8)">
+      <rect x="0" y="2" width="12" height="12" class="b0"/><text x="16" y="12" class="sm">Unsplit</text>
+      <rect x="75" y="2" width="12" height="12" class="b1"/><text x="91" y="12" class="sm">Stock Blind</text>
+      <rect x="175" y="2" width="12" height="12" class="b2"/><text x="191" y="12" class="sm">No-Prof Opt</text>
+      <rect x="275" y="2" width="12" height="12" class="b3"/><text x="291" y="12" class="sm">PGO Default</text>
+    </g>
+    <!-- Grid (scale: 0..2000 methods mapped across 70..230 px height = 160 px, so y = 230 - count * 0.08) -->
+    <line x1="70" y1="230" x2="890" y2="230" class="ax"/>
+    <line x1="70" y1="190" x2="890" y2="190" class="gl"/><text x="62" y="194" text-anchor="end" class="sm">500</text>
+    <line x1="70" y1="150" x2="890" y2="150" class="gl"/><text x="62" y="154" text-anchor="end" class="sm">1000</text>
+    <line x1="70" y1="110" x2="890" y2="110" class="gl"/><text x="62" y="114" text-anchor="end" class="sm">1500</text>
+    <line x1="70" y1="70" x2="890" y2="70" class="gl"/><text x="62" y="74" text-anchor="end" class="sm">2000</text>
+
+    <!-- Lua: 500, 633, 583, 526 -->
+    <g transform="translate(95,0)">
+      <rect x="0" y="190" width="32" height="40" class="b0"/><text x="16" y="185" text-anchor="middle" class="num">500</text>
+      <rect x="36" y="179" width="32" height="51" class="b1"/><text x="52" y="174" text-anchor="middle" class="num">633</text>
+      <rect x="72" y="183" width="32" height="47" class="b2"/><text x="88" y="178" text-anchor="middle" class="num">583</text>
+      <rect x="108" y="188" width="32" height="42" class="b3"/><text x="124" y="183" text-anchor="middle" class="num">526</text>
+      <text x="70" y="249" text-anchor="middle" class="lbl" font-weight="600">Lua 5.4 (559 KB)</text>
+    </g>
+
+    <!-- QuickJS: 948, 1459, 1431, 1030 -->
+    <g transform="translate(300,0)">
+      <rect x="0" y="154" width="32" height="76" class="b0"/><text x="16" y="149" text-anchor="middle" class="num">948</text>
+      <rect x="36" y="113" width="32" height="117" class="b1"/><text x="52" y="108" text-anchor="middle" class="num">1459</text>
+      <rect x="72" y="116" width="32" height="114" class="b2"/><text x="88" y="111" text-anchor="middle" class="num">1431</text>
+      <rect x="108" y="148" width="32" height="82" class="b3"/><text x="124" y="143" text-anchor="middle" class="num">1030</text>
+      <text x="70" y="249" text-anchor="middle" class="lbl" font-weight="600">QuickJS (1.10 MB)</text>
+    </g>
+
+    <!-- SQLite: 1127, 1795, 1851, 1508 -->
+    <g transform="translate(505,0)">
+      <rect x="0" y="140" width="32" height="90" class="b0"/><text x="16" y="135" text-anchor="middle" class="num">1127</text>
+      <rect x="36" y="86" width="32" height="144" class="b1"/><text x="52" y="81" text-anchor="middle" class="num">1795</text>
+      <rect x="72" y="82" width="32" height="148" class="b2"/><text x="88" y="77" text-anchor="middle" class="num">1851</text>
+      <rect x="108" y="109" width="32" height="121" class="b3"/><text x="124" y="104" text-anchor="middle" class="num">1508</text>
+      <text x="70" y="249" text-anchor="middle" class="lbl" font-weight="600">SQLite 3.53 (1.21 MB)</text>
+    </g>
+
+    <!-- i8080: 31, 109, 110, 36 -->
+    <g transform="translate(710,0)">
+      <rect x="0" y="228" width="32" height="2" class="b0"/><text x="16" y="222" text-anchor="middle" class="num">31</text>
+      <rect x="36" y="221" width="32" height="9" class="b1"/><text x="52" y="216" text-anchor="middle" class="num">109</text>
+      <rect x="72" y="221" width="32" height="9" class="b2"/><text x="88" y="216" text-anchor="middle" class="num">110</text>
+      <rect x="108" y="227" width="32" height="3" class="b3"/><text x="124" y="221" text-anchor="middle" class="num">36</text>
+      <text x="70" y="249" text-anchor="middle" class="lbl" font-weight="600">i8080 (120 KB)</text>
+    </g>
+  </svg>
+  <p class="cap"><strong>Figure 2.</strong> Total emitted JVM methods per workload across compilation modes. Packing observed-cold code up to 48 KB and keeping hot loops in Chunk 0 reduces split method count dramatically (QuickJS <code>-29.4%</code>, Lua <code>-16.9%</code>, SQLite <code>-16.0%</code>, i8080 <code>-67.0%</code> vs. stock blind).</p>
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Workload</th>
+      <th>Mode</th>
+      <th>Parity</th>
+      <th class="num">JVM Bytes</th>
+      <th class="num">Methods</th>
+      <th class="num">Split / Res</th>
+      <th class="num">&gt;8K Tot / ExecRoot</th>
+      <th class="num">Interp</th>
+      <th class="num">MaxRoot / MaxChunk</th>
+      <th class="num">Switch (T / L / B)</th>
+      <th class="num"><code>laload/store</code></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td rowspan="5"><strong>Lua</strong><br><small>558,933 B<br>111 prof fns<br>165,603 B JSON</small></td><td><code>unsplit</code></td><td><span class="badge done">Pass</span></td><td class="num">267,066</td><td class="num">500</td><td class="num">0 / 0</td><td class="num">5 / 5</td><td class="num">0</td><td class="num">25,472 / 0</td><td class="num">181 / 0 / 14,660</td><td class="num">54</td></tr>
+    <tr><td><code>stock_blind</code></td><td><span class="badge done">Pass</span></td><td class="num">284,864</td><td class="num">633</td><td class="num">5 / 0</td><td class="num">0 / 0</td><td class="num">0</td><td class="num">7,212 / 7,461</td><td class="num">191 / 0 / 15,980</td><td class="num">1,400</td></tr>
+    <tr><td><code>no_profile_opt</code></td><td><span class="badge done">Pass</span></td><td class="num">280,394</td><td class="num">583</td><td class="num">5 / 0</td><td class="num">0 / 0</td><td class="num">0</td><td class="num">7,212 / 7,177</td><td class="num">188 / 3 / 14,880</td><td class="num">1,245</td></tr>
+    <tr><td><strong><code>pgo_default</code></strong></td><td><span class="badge done">Pass</span></td><td class="num">298,490</td><td class="num">526</td><td class="num">5 / 4</td><td class="num">2 / 0</td><td class="num">0</td><td class="num">7,254 / 24,716</td><td class="num">195 / 3 / 16,004</td><td class="num">2,873</td></tr>
+    <tr><td><code>pgo_inline7k_hub</code></td><td><span class="badge done">Pass</span></td><td class="num">321,857</td><td class="num">562</td><td class="num">5 / 1</td><td class="num">2 / 0</td><td class="num">0</td><td class="num">7,212 / 24,911</td><td class="num">239 / 4 / 22,164</td><td class="num">4,161</td></tr>
+
+    <tr><td rowspan="5"><strong>QuickJS</strong><br><small>1,098,959 B<br>406 prof fns<br>696,744 B JSON</small></td><td><code>unsplit</code></td><td><span class="badge done">Pass</span></td><td class="num">856,353</td><td class="num">948</td><td class="num">0 / 0</td><td class="num">11 / 8</td><td class="num">1</td><td class="num">40,261 / 0</td><td class="num">565 / 0 / 38,248</td><td class="num">34</td></tr>
+    <tr><td><code>stock_blind</code></td><td><span class="badge done">Pass</span></td><td class="num">1,021,345</td><td class="num">1,459</td><td class="num">14 / 0</td><td class="num">0 / 0</td><td class="num">0</td><td class="num">7,830 / 7,504</td><td class="num">635 / 0 / 45,980</td><td class="num">4,777</td></tr>
+    <tr><td><code>no_profile_opt</code></td><td><span class="badge done">Pass</span></td><td class="num">1,031,271</td><td class="num">1,431</td><td class="num">14 / 0</td><td class="num">0 / 0</td><td class="num">0</td><td class="num">7,830 / 7,363</td><td class="num">626 / 7 / 42,820</td><td class="num">7,069</td></tr>
+    <tr><td><strong><code>pgo_default</code></strong></td><td><span class="badge done">Pass</span></td><td class="num">1,042,116</td><td class="num">1,030</td><td class="num">14 / 10</td><td class="num">14 / 0</td><td class="num">0</td><td class="num">7,830 / 44,069</td><td class="num">650 / 7 / 44,600</td><td class="num">8,135</td></tr>
+    <tr><td><code>pgo_inline7k_hub</code></td><td><span class="badge done">Pass</span></td><td class="num">1,066,250</td><td class="num">1,111</td><td class="num">14 / 7</td><td class="num">14 / 0</td><td class="num">0</td><td class="num">7,830 / 44,081</td><td class="num">708 / 16 / 49,664</td><td class="num">9,713</td></tr>
+
+    <tr><td rowspan="5"><strong>SQLite 3.53</strong><br><small>1,210,097 B<br>443 prof fns<br>1,012,109 B JSON</small></td><td><code>unsplit</code></td><td><span class="badge done">Pass</span></td><td class="num">1,166,032</td><td class="num">1,127</td><td class="num">0 / 0</td><td class="num">18 / 15</td><td class="num">1</td><td class="num">53,811 / 0</td><td class="num">303 / 0 / 23,988</td><td class="num">99</td></tr>
+    <tr><td><code>stock_blind</code></td><td><span class="badge done">Pass</span></td><td class="num">1,334,906</td><td class="num">1,795</td><td class="num">19 / 0</td><td class="num">0 / 0</td><td class="num">0</td><td class="num">7,021 / 7,502</td><td class="num">377 / 0 / 32,408</td><td class="num">6,935</td></tr>
+    <tr><td><code>no_profile_opt</code></td><td><span class="badge done">Pass</span></td><td class="num">1,375,288</td><td class="num">1,851</td><td class="num">19 / 0</td><td class="num">1 / 0</td><td class="num">0</td><td class="num">7,719 / 8,477</td><td class="num">372 / 5 / 30,848</td><td class="num">12,302</td></tr>
+    <tr><td><strong><code>pgo_default</code></strong></td><td><span class="badge done">Pass</span></td><td class="num">1,439,527</td><td class="num">1,508</td><td class="num">19 / 13</td><td class="num">20 / 0</td><td class="num">0</td><td class="num">7,719 / 43,820</td><td class="num">401 / 5 / 32,916</td><td class="num">18,998</td></tr>
+    <tr><td><code>pgo_inline7k_hub</code></td><td><span class="badge done">Pass</span></td><td class="num">1,464,651</td><td class="num">1,596</td><td class="num">19 / 6</td><td class="num">20 / 0</td><td class="num">0</td><td class="num">7,719 / 43,820</td><td class="num">472 / 10 / 40,120</td><td class="num">20,882</td></tr>
+
+    <tr><td rowspan="5"><strong>i8080</strong><br><small>119,897 B<br>1 prof fn<br>7,920 B JSON</small></td><td><code>unsplit</code></td><td><span class="badge done">Pass</span></td><td class="num">14,918</td><td class="num">31</td><td class="num">0 / 0</td><td class="num">1 / 1</td><td class="num">0</td><td class="num">11,390 / 0</td><td class="num">3 / 0 / 1,108</td><td class="num">15</td></tr>
+    <tr><td><code>stock_blind</code></td><td><span class="badge done">Pass</span></td><td class="num">18,692</td><td class="num">109</td><td class="num">1 / 0</td><td class="num">0 / 0</td><td class="num">0</td><td class="num">1,141 / 6,600</td><td class="num">5 / 0 / 1,472</td><td class="num">108</td></tr>
+    <tr><td><code>no_profile_opt</code></td><td><span class="badge done">Pass</span></td><td class="num">18,639</td><td class="num">110</td><td class="num">1 / 0</td><td class="num">0 / 0</td><td class="num">0</td><td class="num">1,149 / 6,595</td><td class="num">5 / 0 / 1,472</td><td class="num">106</td></tr>
+    <tr><td><strong><code>pgo_default</code></strong></td><td><span class="badge done">Pass</span></td><td class="num">18,744</td><td class="num">36</td><td class="num">1 / 0</td><td class="num">0 / 0</td><td class="num">0</td><td class="num">432 / 6,561</td><td class="num">7 / 0 / 2,028</td><td class="num">79</td></tr>
+    <tr><td><code>pgo_inline7k_hub</code></td><td><span class="badge done">Pass</span></td><td class="num">23,806</td><td class="num">225</td><td class="num">1 / 0</td><td class="num">0 / 0</td><td class="num">0</td><td class="num">2,772 / 3,171</td><td class="num">7 / 0 / 2,220</td><td class="num">268</td></tr>
+  </tbody>
+</table>
+
+<p><small><em>Verified guest stdout digests/checksums:</em> Lua <code>checksum=1428122437</code>; QuickJS <code>checksum=-1789054891</code>; SQLite <code>sqlite 3.53.3 rows*reps_checksum=33609</code>; i8080 <code>instructions=33971311 | cycles=255653383 | print_checksum=138414177</code>. Under <code>pgo_default</code>, all methods in <code>&gt;8K Tot</code> (2 in Lua, 14 in QuickJS, 20 in SQLite) are intentionally packed observed-zero cold chunks (max 44,069 B); executed roots &gt;8 KB = <strong>0</strong> everywhere.</small></p>
+
+<h2 id="s6">6. Short Local Benchmarks (Load-Gated)</h2>
+
+<div class="callout good">
+  <p><strong>Executed under light host load:</strong> <code>uptime</code> before run: <code>22:16:38 up 1:55, load average: 0.59, 3.40, 4.82</code>; after run: <code>22:23:07 up 2:01, load average: 2.02, 2.62, 4.04</code> (both &lt; 2.5 1-min threshold on 16 cores). Each (workload, mode) pair ran in a fresh <code>java -Xmx2g</code> process with <code>5</code> warmup + <code>7</code> measured in-process <code>_start</code> invocations (capped to <code>2</code> warmups + <code>3</code> reps when first execution exceeded 1,500 ms). Interpreter workloads (<code>lua_awfy_wasi.wasm</code>, <code>qjs_awfy_wasi.wasm</code>) used a merged pure-Endive <code>ExecutionProfile</code> across the 3-benchmark AWFY subset (<code>Bounce 1 1</code>, <code>Queens 1 1</code>, <code>Sieve 1 1</code>).</p>
+</div>
+
+<div class="fig">
+  <svg viewBox="0 0 920 265" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Steady-State Speedup vs Unsplit Across 9 Benchmark Arms">
+    <style>
+      .ax { stroke: #999; stroke-width: 1; }
+      .gl { stroke: #ecece6; stroke-width: 1; }
+      .lbl { font: 11px -apple-system, Segoe UI, sans-serif; fill: #222; }
+      .sm { font: 10.5px -apple-system, Segoe UI, sans-serif; fill: #555; }
+      .num { font: 600 9.5px ui-monospace, Menlo, monospace; fill: #222; }
+      .c1 { fill: #d97724; }
+      .c2 { fill: #4e79a7; }
+      .c3 { fill: #2e7d32; }
+    </style>
+    <text x="16" y="20" class="lbl" font-size="12" font-weight="600">Steady-State Median Speedup Over Unsplit Baseline (higher is better; log-capped visual with exact labels)</text>
+    <g transform="translate(560,8)">
+      <rect x="0" y="2" width="12" height="12" class="c1"/><text x="16" y="12" class="sm">Stock Blind</text>
+      <rect x="100" y="2" width="12" height="12" class="c2"/><text x="116" y="12" class="sm">PGO Default</text>
+      <rect x="200" y="2" width="12" height="12" class="c3"/><text x="216" y="12" class="sm">PGO Inline7k + Hub</text>
+    </g>
+    <!-- Scale 0..12x mapped to y = 230 - min(speedup, 12) * 13 (so SQLite 27.3x caps cleanly with arrow/label) -->
+    <line x1="55" y1="230" x2="900" y2="230" class="ax"/>
+    <line x1="55" y1="217" x2="900" y2="217" stroke="#999" stroke-dasharray="3,3"/><text x="48" y="220" text-anchor="end" class="sm">1x</text>
+    <line x1="55" y1="165" x2="900" y2="165" class="gl"/><text x="48" y="168" text-anchor="end" class="sm">5x</text>
+    <line x1="55" y1="100" x2="900" y2="100" class="gl"/><text x="48" y="103" text-anchor="end" class="sm">10x</text>
+
+    <!-- 9 arms spaced 92px apart starting x=66 -->
+    <!-- Lua Bounce: 3.34x, 2.48x, 3.73x -->
+    <g transform="translate(66,0)">
+      <rect x="0" y="186.6" width="20" height="43.4" class="c1"/><text x="10" y="182" text-anchor="middle" class="num">3.3</text>
+      <rect x="22" y="197.8" width="20" height="32.2" class="c2"/><text x="32" y="193" text-anchor="middle" class="num">2.5</text>
+      <rect x="44" y="181.5" width="20" height="48.5" class="c3"/><text x="54" y="177" text-anchor="middle" class="num">3.7</text>
+      <text x="32" y="248" text-anchor="middle" class="lbl">Lua:Bounce</text>
+    </g>
+    <!-- Lua Queens: 4.63x, 4.44x, 5.07x -->
+    <g transform="translate(158,0)">
+      <rect x="0" y="169.8" width="20" height="60.2" class="c1"/><text x="10" y="165" text-anchor="middle" class="num">4.6</text>
+      <rect x="22" y="172.3" width="20" height="57.7" class="c2"/><text x="32" y="168" text-anchor="middle" class="num">4.4</text>
+      <rect x="44" y="164.1" width="20" height="65.9" class="c3"/><text x="54" y="160" text-anchor="middle" class="num">5.1</text>
+      <text x="32" y="248" text-anchor="middle" class="lbl">Lua:Queens</text>
+    </g>
+    <!-- Lua Sieve: 3.48x, 3.33x, 3.82x -->
+    <g transform="translate(250,0)">
+      <rect x="0" y="184.8" width="20" height="45.2" class="c1"/><text x="10" y="180" text-anchor="middle" class="num">3.5</text>
+      <rect x="22" y="186.7" width="20" height="43.3" class="c2"/><text x="32" y="182" text-anchor="middle" class="num">3.3</text>
+      <rect x="44" y="180.3" width="20" height="49.7" class="c3"/><text x="54" y="176" text-anchor="middle" class="num">3.8</text>
+      <text x="32" y="248" text-anchor="middle" class="lbl">Lua:Sieve</text>
+    </g>
+    <!-- QJS Bounce: 2.13x, 2.49x, 2.33x -->
+    <g transform="translate(342,0)">
+      <rect x="0" y="202.3" width="20" height="27.7" class="c1"/><text x="10" y="198" text-anchor="middle" class="num">2.1</text>
+      <rect x="22" y="197.6" width="20" height="32.4" class="c2"/><text x="32" y="193" text-anchor="middle" class="num">2.5</text>
+      <rect x="44" y="199.7" width="20" height="30.3" class="c3"/><text x="54" y="195" text-anchor="middle" class="num">2.3</text>
+      <text x="32" y="248" text-anchor="middle" class="lbl">QJS:Bounce</text>
+    </g>
+    <!-- QJS Queens: 2.77x, 2.87x, 2.62x -->
+    <g transform="translate(434,0)">
+      <rect x="0" y="194.0" width="20" height="36.0" class="c1"/><text x="10" y="190" text-anchor="middle" class="num">2.8</text>
+      <rect x="22" y="192.7" width="20" height="37.3" class="c2"/><text x="32" y="188" text-anchor="middle" class="num">2.9</text>
+      <rect x="44" y="195.9" width="20" height="34.1" class="c3"/><text x="54" y="191" text-anchor="middle" class="num">2.6</text>
+      <text x="32" y="248" text-anchor="middle" class="lbl">QJS:Queens</text>
+    </g>
+    <!-- QJS Sieve: 2.20x, 1.98x, 1.99x -->
+    <g transform="translate(526,0)">
+      <rect x="0" y="201.4" width="20" height="28.6" class="c1"/><text x="10" y="197" text-anchor="middle" class="num">2.2</text>
+      <rect x="22" y="204.3" width="20" height="25.7" class="c2"/><text x="32" y="200" text-anchor="middle" class="num">2.0</text>
+      <rect x="44" y="204.1" width="20" height="25.9" class="c3"/><text x="54" y="200" text-anchor="middle" class="num">2.0</text>
+      <text x="32" y="248" text-anchor="middle" class="lbl">QJS:Sieve</text>
+    </g>
+    <!-- SQLite: 24.98x, 27.30x, 27.31x (capped at 12x bar height = y 74) -->
+    <g transform="translate(618,0)">
+      <rect x="0" y="74" width="20" height="156" class="c1"/><text x="10" y="68" text-anchor="middle" class="num">25.0</text>
+      <rect x="22" y="74" width="20" height="156" class="c2"/><text x="32" y="68" text-anchor="middle" class="num">27.3</text>
+      <rect x="44" y="74" width="20" height="156" class="c3"/><text x="54" y="68" text-anchor="middle" class="num">27.3</text>
+      <text x="32" y="248" text-anchor="middle" class="lbl">SQLite*</text>
+    </g>
+    <!-- i8080: 8.36x, 5.88x, 10.75x -->
+    <g transform="translate(710,0)">
+      <rect x="0" y="121.3" width="20" height="108.7" class="c1"/><text x="10" y="116" text-anchor="middle" class="num">8.4</text>
+      <rect x="22" y="153.6" width="20" height="76.4" class="c2"/><text x="32" y="149" text-anchor="middle" class="num">5.9</text>
+      <rect x="44" y="90.3" width="20" height="139.7" class="c3"/><text x="54" y="85" text-anchor="middle" class="num">10.8</text>
+      <text x="32" y="248" text-anchor="middle" class="lbl">i8080</text>
+    </g>
+    <!-- binjgb: 4.45x, 4.06x, 4.86x -->
+    <g transform="translate(802,0)">
+      <rect x="0" y="172.2" width="20" height="57.8" class="c1"/><text x="10" y="167" text-anchor="middle" class="num">4.5</text>
+      <rect x="22" y="177.2" width="20" height="52.8" class="c2"/><text x="32" y="172" text-anchor="middle" class="num">4.1</text>
+      <rect x="44" y="166.8" width="20" height="63.2" class="c3"/><text x="54" y="162" text-anchor="middle" class="num">4.9</text>
+      <text x="32" y="248" text-anchor="middle" class="lbl">binjgb</text>
+    </g>
+  </svg>
+  <p class="cap"><strong>Figure 3.</strong> Exploratory local steady-state speedups over unsplit execution across 5 workloads (9 arms). *SQLite bars are visually capped at 12&times;; actual steady speedups are <code>25.0&times;</code> (stock blind), <code>27.3&times;</code> (<code>pgo_default</code>), and <code>27.3&times;</code> (<code>pgo_inline7k_hub</code>).</p>
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Workload Arm</th>
+      <th>Mode</th>
+      <th class="num">Compile (ms)</th>
+      <th class="num">First Call (ms)</th>
+      <th class="num">Steady Med (ms)</th>
+      <th class="num">Steady Min (ms)</th>
+      <th class="num">w / r</th>
+      <th class="num">vs Unsplit</th>
+      <th class="num">vs Stock Blind</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td rowspan="4"><strong>Lua AWFY: Bounce</strong><br><small><code>Bounce 1 1</code></small></td><td><code>unsplit</code></td><td class="num">436.2</td><td class="num">155.5</td><td class="num">76.42</td><td class="num">74.18</td><td class="num">5/7</td><td class="num">1.00&times;</td><td class="num">&mdash;</td></tr>
+    <tr><td><code>stock_blind</code></td><td class="num">1,141.1</td><td class="num">186.2</td><td class="num">22.85</td><td class="num">21.54</td><td class="num">5/7</td><td class="num">3.34&times;</td><td class="num">1.00&times;</td></tr>
+    <tr><td><code>pgo_default</code></td><td class="num">1,164.7</td><td class="num">141.4</td><td class="num">30.82</td><td class="num">29.54</td><td class="num">5/7</td><td class="num">2.48&times;</td><td class="num">0.74&times;</td></tr>
+    <tr><td><strong><code>pgo_inline7k_hub</code></strong></td><td class="num">1,125.1</td><td class="num">131.7</td><td class="num"><strong>20.51</strong></td><td class="num">18.71</td><td class="num">5/7</td><td class="num"><strong>3.73&times;</strong></td><td class="num"><strong>1.11&times;</strong></td></tr>
+
+    <tr><td rowspan="4"><strong>Lua AWFY: Queens</strong><br><small><code>Queens 1 1</code></small></td><td><code>unsplit</code></td><td class="num">445.6</td><td class="num">133.4</td><td class="num">74.51</td><td class="num">71.44</td><td class="num">5/7</td><td class="num">1.00&times;</td><td class="num">&mdash;</td></tr>
+    <tr><td><code>stock_blind</code></td><td class="num">1,102.2</td><td class="num">164.8</td><td class="num">16.09</td><td class="num">15.32</td><td class="num">5/7</td><td class="num">4.63&times;</td><td class="num">1.00&times;</td></tr>
+    <tr><td><code>pgo_default</code></td><td class="num">1,133.1</td><td class="num">125.6</td><td class="num">16.78</td><td class="num">15.60</td><td class="num">5/7</td><td class="num">4.44&times;</td><td class="num">0.96&times;</td></tr>
+    <tr><td><strong><code>pgo_inline7k_hub</code></strong></td><td class="num">1,115.1</td><td class="num">118.7</td><td class="num"><strong>14.71</strong></td><td class="num">13.54</td><td class="num">5/7</td><td class="num"><strong>5.07&times;</strong></td><td class="num"><strong>1.09&times;</strong></td></tr>
+
+    <tr><td rowspan="4"><strong>Lua AWFY: Sieve</strong><br><small><code>Sieve 1 1</code></small></td><td><code>unsplit</code></td><td class="num">434.8</td><td class="num">95.8</td><td class="num">39.64</td><td class="num">38.22</td><td class="num">5/7</td><td class="num">1.00&times;</td><td class="num">&mdash;</td></tr>
+    <tr><td><code>stock_blind</code></td><td class="num">1,051.0</td><td class="num">118.2</td><td class="num">11.38</td><td class="num">10.36</td><td class="num">5/7</td><td class="num">3.48&times;</td><td class="num">1.00&times;</td></tr>
+    <tr><td><code>pgo_default</code></td><td class="num">1,189.7</td><td class="num">92.5</td><td class="num">11.89</td><td class="num">10.71</td><td class="num">5/7</td><td class="num">3.33&times;</td><td class="num">0.96&times;</td></tr>
+    <tr><td><strong><code>pgo_inline7k_hub</code></strong></td><td class="num">1,132.1</td><td class="num">102.0</td><td class="num"><strong>10.37</strong></td><td class="num">10.02</td><td class="num">5/7</td><td class="num"><strong>3.82&times;</strong></td><td class="num"><strong>1.10&times;</strong></td></tr>
+
+    <tr><td rowspan="4"><strong>QJS AWFY: Bounce</strong><br><small><code>Bounce 1 1</code></small></td><td><code>unsplit</code></td><td class="num">807.9</td><td class="num">456.2</td><td class="num">208.20</td><td class="num">201.65</td><td class="num">5/7</td><td class="num">1.00&times;</td><td class="num">&mdash;</td></tr>
+    <tr><td><code>stock_blind</code></td><td class="num">2,395.8</td><td class="num">621.5</td><td class="num">97.65</td><td class="num">74.35</td><td class="num">5/7</td><td class="num">2.13&times;</td><td class="num">1.00&times;</td></tr>
+    <tr><td><strong><code>pgo_default</code></strong></td><td class="num">3,308.8</td><td class="num">471.8</td><td class="num"><strong>83.50</strong></td><td class="num">71.40</td><td class="num">5/7</td><td class="num"><strong>2.49&times;</strong></td><td class="num"><strong>1.17&times;</strong></td></tr>
+    <tr><td><code>pgo_inline7k_hub</code></td><td class="num">2,880.3</td><td class="num">452.1</td><td class="num">89.46</td><td class="num">70.68</td><td class="num">5/7</td><td class="num">2.33&times;</td><td class="num">1.09&times;</td></tr>
+
+    <tr><td rowspan="4"><strong>QJS AWFY: Queens</strong><br><small><code>Queens 1 1</code></small></td><td><code>unsplit</code></td><td class="num">811.8</td><td class="num">477.9</td><td class="num">226.22</td><td class="num">221.24</td><td class="num">5/7</td><td class="num">1.00&times;</td><td class="num">&mdash;</td></tr>
+    <tr><td><code>stock_blind</code></td><td class="num">2,399.8</td><td class="num">604.6</td><td class="num">81.65</td><td class="num">67.75</td><td class="num">5/7</td><td class="num">2.77&times;</td><td class="num">1.00&times;</td></tr>
+    <tr><td><strong><code>pgo_default</code></strong></td><td class="num">2,931.0</td><td class="num">496.0</td><td class="num"><strong>78.81</strong></td><td class="num">70.25</td><td class="num">5/7</td><td class="num"><strong>2.87&times;</strong></td><td class="num"><strong>1.04&times;</strong></td></tr>
+    <tr><td><code>pgo_inline7k_hub</code></td><td class="num">3,129.7</td><td class="num">456.9</td><td class="num">86.49</td><td class="num">70.79</td><td class="num">5/7</td><td class="num">2.62&times;</td><td class="num">0.94&times;</td></tr>
+
+    <tr><td rowspan="4"><strong>QJS AWFY: Sieve</strong><br><small><code>Sieve 1 1</code></small></td><td><code>unsplit</code></td><td class="num">809.4</td><td class="num">419.8</td><td class="num">173.62</td><td class="num">168.67</td><td class="num">5/7</td><td class="num">1.00&times;</td><td class="num">&mdash;</td></tr>
+    <tr><td><strong><code>stock_blind</code></strong></td><td class="num">2,888.9</td><td class="num">583.9</td><td class="num"><strong>78.81</strong></td><td class="num">62.95</td><td class="num">5/7</td><td class="num"><strong>2.20&times;</strong></td><td class="num"><strong>1.00&times;</strong></td></tr>
+    <tr><td><code>pgo_default</code></td><td class="num">2,767.0</td><td class="num">468.9</td><td class="num">87.51</td><td class="num">64.87</td><td class="num">5/7</td><td class="num">1.98&times;</td><td class="num">0.90&times;</td></tr>
+    <tr><td><code>pgo_inline7k_hub</code></td><td class="num">2,925.5</td><td class="num">426.2</td><td class="num">87.30</td><td class="num">70.06</td><td class="num">5/7</td><td class="num">1.99&times;</td><td class="num">0.90&times;</td></tr>
+
+    <tr><td rowspan="4"><strong>SQLite 3.53</strong><br><small><code>sqlite_wasi</code></small></td><td><code>unsplit</code></td><td class="num">1,133.0</td><td class="num">15,931.6</td><td class="num">15,255.74</td><td class="num">15,187.53</td><td class="num">2/3</td><td class="num">1.00&times;</td><td class="num">&mdash;</td></tr>
+    <tr><td><code>stock_blind</code></td><td class="num">3,200.1</td><td class="num">1,688.6</td><td class="num">610.70</td><td class="num">603.31</td><td class="num">2/3</td><td class="num">24.98&times;</td><td class="num">1.00&times;</td></tr>
+    <tr><td><code>pgo_default</code></td><td class="num">9,597.5</td><td class="num">1,327.5</td><td class="num">558.82</td><td class="num">554.84</td><td class="num">5/7</td><td class="num">27.30&times;</td><td class="num"><strong>1.09&times;</strong></td></tr>
+    <tr><td><strong><code>pgo_inline7k_hub</code></strong></td><td class="num">9,868.6</td><td class="num">1,269.9</td><td class="num"><strong>558.63</strong></td><td class="num">552.65</td><td class="num">5/7</td><td class="num"><strong>27.31&times;</strong></td><td class="num"><strong>1.09&times;</strong></td></tr>
+
+    <tr><td rowspan="4"><strong>i8080</strong><br><small><code>i8080_wasi</code></small></td><td><code>unsplit</code></td><td class="num">203.6</td><td class="num">16,319.1</td><td class="num">16,261.38</td><td class="num">16,229.26</td><td class="num">2/3</td><td class="num">1.00&times;</td><td class="num">&mdash;</td></tr>
+    <tr><td><code>stock_blind</code></td><td class="num">442.4</td><td class="num">1,720.1</td><td class="num">1,944.27</td><td class="num">1,779.65</td><td class="num">2/3</td><td class="num">8.36&times;</td><td class="num">1.00&times;</td></tr>
+    <tr><td><code>pgo_default</code></td><td class="num">434.4</td><td class="num">2,955.8</td><td class="num">2,765.05</td><td class="num">2,755.59</td><td class="num">2/3</td><td class="num">5.88&times;</td><td class="num">0.70&times;</td></tr>
+    <tr><td><strong><code>pgo_inline7k_hub</code></strong></td><td class="num">404.4</td><td class="num">1,724.7</td><td class="num"><strong>1,512.03</strong></td><td class="num">1,510.32</td><td class="num">2/3</td><td class="num"><strong>10.75&times;</strong></td><td class="num"><strong>1.29&times;</strong></td></tr>
+
+    <tr><td rowspan="4"><strong>binjgb</strong><br><small><code>200</code> frames</small></td><td><code>unsplit</code></td><td class="num">356.6</td><td class="num">2,042.0</td><td class="num">1,915.45</td><td class="num">1,888.47</td><td class="num">2/3</td><td class="num">1.00&times;</td><td class="num">&mdash;</td></tr>
+    <tr><td><code>stock_blind</code></td><td class="num">1,015.6</td><td class="num">977.4</td><td class="num">430.21</td><td class="num">429.08</td><td class="num">5/7</td><td class="num">4.45&times;</td><td class="num">1.00&times;</td></tr>
+    <tr><td><code>pgo_default</code></td><td class="num">1,112.1</td><td class="num">1,049.7</td><td class="num">471.52</td><td class="num">467.08</td><td class="num">5/7</td><td class="num">4.06&times;</td><td class="num">0.91&times;</td></tr>
+    <tr><td><strong><code>pgo_inline7k_hub</code></strong></td><td class="num">1,249.8</td><td class="num">712.1</td><td class="num"><strong>394.36</strong></td><td class="num">388.73</td><td class="num">5/7</td><td class="num"><strong>4.86&times;</strong></td><td class="num"><strong>1.09&times;</strong></td></tr>
+  </tbody>
+</table>
+
+<p><small>To run PGO splitting via the Endive CLI:</small></p>
+<pre>java -cp ... run.endive.cli.Cli --aot --profile-out /tmp/lua.pgo.json lua_wasi.wasm -- 2 a
+java -cp ... run.endive.cli.Cli --aot --method-splitting --profile-in /tmp/lua.pgo.json lua_wasi.wasm -- 2 a</pre>
+
+<h2 id="s7">7. Findings &amp; Limitations</h2>
+<ul>
+  <li><strong>Upstream baseline already includes PR #270:</strong> <code>MethodSplitter.java</code> was already merged on <code>bytecodealliance/endive</code> <code>main</code> (<code>8007f554</code>), with profile-blind direct splitting and <code>long[]</code> trampoline splitting.</li>
+  <li><strong>Non-label fallthrough block starts unlocked cold-branch outlining (Phase 4/5 finding):</strong> Wasm <code>if (cond) &lt;then&gt;</code> emits the fallthrough <code>then</code>-block immediately after <code>IFEQ</code> with no <code>LABEL</code> instruction. Initially marking non-label starts <code>entryEligible = false</code> forced <code>PgoPartitioner</code> to fuse huge cold <code>then</code> bodies onto their hot condition block. Recording ASM <code>startFrames</code> for non-label starts in <code>SplitterCfg</code> made cold branches splittable and enabled 68%&ndash;80% resident hot Chunk 0 hit rates on Lua, QuickJS, and SQLite.</li>
+  <li><strong><code>TRY_SAVE_STACK</code> operand encoding (Phase 4 bugfix):</strong> <code>Emitters.TRY_SAVE_STACK</code> packs <code>operand(1)</code> as <code>belowCount</code> rather than a value-type ID; parsing type IDs only from <code>operand(2 .. belowCount + 1)</code> resolved <code>IllegalArgumentException</code> on real <code>try_table</code> functions and computed exact <code>maxTrySaveSlots</code>.</li>
+  <li><strong>Resident hot Chunk 0 invariants (Phase 4/5 findings):</strong> (1) Lazy <code>long[]</code> allocation in <code>ensureFrameAllocated</code> must copy all active Wasm parameters into the frame on first cold exit, even if Chunk 0 never writes them; (2) <code>emitResidentHelper</code>&rsquo;s <code>voidRegisterPc</code> path must keep the operand stack balanced across <code>iflt</code> / <code>ifgt</code> merges; (3) per-method <code>resetLabels()</code> is mandatory before emitting each chunk so <code>dispatchHubThreading</code> hub replication never reuses ASM <code>Label</code> state across methods; (4) cross-chunk successors from replicated hub blocks must force entry slots in their owning chunk (<code>forcedEntries</code>) so <code>packPc</code> never receives <code>localEntry == -1</code> (which aliases <code>PC_DONE</code>).</li>
+  <li><strong>C2 static vs dynamic <code>laload/lastore</code> trade-off (Phase 5 finding):</strong> In Lua/QuickJS/SQLite, static bytecode occurrences of <code>laload</code>/<code>lastore</code> increase under <code>pgo_default</code> because exit-specific store-back stubs and <code>entryChain</code> load specializations duplicate per-exit/per-entry instruction sequences in cold stubs; meanwhile dynamic per-path transfers shrink and cold chunks consolidate up to 44 KB (<code>-16%</code> to <code>-67%</code> fewer methods).</li>
+  <li><strong>Legacy fallback under <code>no_profile_opt</code> on SQLite:</strong> On SQLite without a profile, one structural chunk reached 8,477 emitted bytes (exceeding the 8,000 B cap after falling back from multi-rung sizing to upstream <code>planTrampoline</code>, where fixed <code>64 + 10 * locals</code> overhead underestimated exit stub bytes), whereas <code>pgo_default</code> cleared 8 KB on all executed roots (max 7,719 B).</li>
+  <li><strong>C2 <code>DesiredMethodLimit</code> (<code>inlineLimit=7000</code>) + <code>dispatchHubThreading</code> unlock interpreter &amp; emulator steady-state wins (Benchmark finding):</strong> On <code>i8080</code> (+29% vs <code>stock_blind</code>, <code>10.75&times;</code> vs unsplit), <code>Lua AWFY</code> (+9&ndash;11% vs <code>stock_blind</code>, <code>3.73&ndash;5.07&times;</code> vs unsplit), and <code>binjgb</code> (+9% vs <code>stock_blind</code>, <code>4.86&times;</code> vs unsplit), packing hot chunks near 7.2&ndash;8.0 KB under pure <code>pgo_default</code> exceeded C2&rsquo;s inlining node budget on memory-heavy dispatch blocks, whereas enabling <code>inlineLimit=7000</code> and <code>dispatchHubThreading=true</code> cleanly beat <code>stock_blind</code> on both first-call and steady-state latency. On <code>SQLite</code>, both PGO modes achieved <code>27.3&times;</code> speedup over unsplit (<code>1.09&times;</code> faster steady and <code>21&ndash;25%</code> faster first call than <code>stock_blind</code>), while increasing SQLite AOT compile time (<code>3.2s &rarr; 9.6&ndash;9.9s</code>) due to multi-rung measurement across 19 large functions.</li>
+  <li><strong>Known scope limits:</strong> Functions with object-ref (WasmGC) params/locals/results remain unsplit; <code>try_table</code> regions stay atomic inside one chunk; <code>MethodSplitter</code> skips functions with &le; 200 instructions or &gt; 255 parameter slots where applicable; multi-threaded profiling uses non-atomic <code>long[]</code> increments for zero overhead.</li>
+</ul>
+
+<footer>
+  <p>Generated on branch <code>pgo-splitting</code> in <code>/home/bernhard/Dokumente/MasterThesis/Endive/endive-pgo-splitting</code>.</p>
+</footer>
+
+</main>
+</body>
+</html>

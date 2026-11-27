@@ -1,0 +1,7 @@
+1.53 sqlite {"label":"stock_blind","compile_ms":1225.9,"first_ms":1436.50,"median_ms":578.92,"min_ms":577.62,"stdout_fnv":"555d05f586b5503e","n":26,"all":[1436.50,810.87,590.38,592.14,590
+1.41 sqlite {"label":"noprof_opt","compile_ms":3254.0,"first_ms":1427.30,"median_ms":588.55,"min_ms":584.88,"stdout_fnv":"555d05f586b5503e","n":26,"all":[1427.30,872.49,596.84,614.11,596.
+1.43 sqlite {"label":"pgo_default","compile_ms":9668.2,"first_ms":1320.71,"median_ms":539.59,"min_ms":535.42,"stdout_fnv":"555d05f586b5503e","n":28,"all":[1320.71,743.50,542.96,548.70,547
+1.81 sqlite {"label":"pgo_i7k_hub","compile_ms":9876.8,"first_ms":1268.23,"median_ms":549.34,"min_ms":543.17,"stdout_fnv":"555d05f586b5503e","n":28,"all":[1268.23,739.05,558.06,552.83,560
+1.72 sqlite {"label":"x_coldexit","compile_ms":15336.8,"first_ms":1374.06,"median_ms":547.22,"min_ms":544.03,"stdout_fnv":"555d05f586b5503e","n":28,"all":[1374.06,799.63,553.88,556.60,556
+1.40 sqlite {"label":"x_coldexit_i7k_hub","compile_ms":10298.9,"first_ms":1456.86,"median_ms":562.42,"min_ms":558.67,"stdout_fnv":"555d05f586b5503e","n":27,"all":[1456.86,948.99,570.18,56
+1.64 sqlite {"label":"x_best_i7k","compile_ms":8922.7,"first_ms":1398.23,"median_ms":554.92,"min_ms":550.60,"stdout_fnv":"555d05f586b5503e","n":27,"all":[1398.23,829.58,562.77,564.85,558.

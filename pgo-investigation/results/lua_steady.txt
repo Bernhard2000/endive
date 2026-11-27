@@ -1,0 +1,21 @@
+0.57 Bounce {"label":"unsplit","compile_ms":416.6,"first_ms":154.94,"median_ms":72.74,"min_ms":71.76,"stdout_fnv":"12352c024010401a","n":160,"all":[154.94,91.14,85.54,81.46,80.25,78.69,78.78,77.38,79.98,81.29,76.
+0.64 Bounce {"label":"stock_blind","compile_ms":599.7,"first_ms":171.79,"median_ms":11.30,"min_ms":11.24,"stdout_fnv":"12352c024010401a","n":953,"all":[171.79,64.49,106.75,74.31,22.85,23.31,23.13,21.86,22.48,21.9
+0.79 Bounce {"label":"noprof_opt","compile_ms":1230.9,"first_ms":180.33,"median_ms":10.49,"min_ms":10.36,"stdout_fnv":"12352c024010401a","n":1046,"all":[180.33,72.14,90.39,51.55,34.80,32.04,30.07,29.06,29.36,31.0
+0.89 Bounce {"label":"pgo_default","compile_ms":1178.9,"first_ms":127.30,"median_ms":10.59,"min_ms":10.50,"stdout_fnv":"12352c024010401a","n":1035,"all":[127.30,61.84,66.70,39.34,39.21,41.44,43.07,39.22,22.37,21.
+1.29 Bounce {"label":"pgo_i7k","compile_ms":1098.9,"first_ms":125.04,"median_ms":9.57,"min_ms":9.49,"stdout_fnv":"12352c024010401a","n":1151,"all":[125.04,61.06,44.94,38.17,38.72,25.15,26.00,37.24,28.33,27.76,27.
+1.85 Bounce {"label":"pgo_i7k_hub","compile_ms":1118.4,"first_ms":137.97,"median_ms":8.93,"min_ms":8.84,"stdout_fnv":"12352c024010401a","n":1243,"all":[137.97,59.17,42.99,29.79,33.38,21.47,21.59,20.68,18.23,19.69
+1.86 Queens {"label":"unsplit","compile_ms":425.3,"first_ms":121.95,"median_ms":66.13,"min_ms":64.67,"stdout_fnv":"f6167b2bc83cc1c5","n":177,"all":[121.95,79.35,75.86,75.40,72.76,70.54,70.87,67.43,67.60,69.15,70.
+1.67 Queens {"label":"stock_blind","compile_ms":630.1,"first_ms":178.81,"median_ms":9.42,"min_ms":9.15,"stdout_fnv":"f6167b2bc83cc1c5","n":1189,"all":[178.81,71.56,78.98,80.20,23.82,15.63,15.32,15.45,15.29,16.90,
+1.52 Queens {"label":"noprof_opt","compile_ms":1122.2,"first_ms":132.31,"median_ms":8.32,"min_ms":8.19,"stdout_fnv":"f6167b2bc83cc1c5","n":1340,"all":[132.31,33.44,74.29,18.39,18.28,18.25,15.79,14.85,14.78,16.81,
+1.66 Queens {"label":"pgo_default","compile_ms":1175.7,"first_ms":105.01,"median_ms":8.23,"min_ms":8.12,"stdout_fnv":"f6167b2bc83cc1c5","n":1357,"all":[105.01,42.32,27.43,37.59,49.14,38.16,14.96,14.55,14.29,13.30
+2.06 Queens {"label":"pgo_i7k","compile_ms":1147.6,"first_ms":102.02,"median_ms":7.85,"min_ms":7.77,"stdout_fnv":"f6167b2bc83cc1c5","n":1437,"all":[102.02,48.06,31.62,22.75,25.06,21.97,20.30,20.47,14.06,14.85,13.
+2.09 Queens {"label":"pgo_i7k_hub","compile_ms":1133.4,"first_ms":106.34,"median_ms":6.90,"min_ms":6.83,"stdout_fnv":"f6167b2bc83cc1c5","n":1598,"all":[106.34,44.02,28.48,19.60,18.32,14.73,15.10,13.90,13.26,16.08
+2.44 Sieve {"label":"unsplit","compile_ms":433.0,"first_ms":87.90,"median_ms":34.16,"min_ms":33.80,"stdout_fnv":"5883acc96c1c7092","n":344,"all":[87.90,45.72,38.58,38.71,38.36,39.52,37.92,39.75,36.69,39.38,37.69
+2.40 Sieve {"label":"stock_blind","compile_ms":610.3,"first_ms":116.14,"median_ms":4.48,"min_ms":4.45,"stdout_fnv":"5883acc96c1c7092","n":2000,"all":[116.14,29.27,53.53,55.31,28.75,13.70,12.08,10.82,10.14,10.64,
+2.33 Sieve {"label":"noprof_opt","compile_ms":1156.8,"first_ms":104.28,"median_ms":3.79,"min_ms":3.77,"stdout_fnv":"5883acc96c1c7092","n":2000,"all":[104.28,43.28,50.87,46.47,45.09,10.32,9.52,9.73,9.11,9.49,9.55
+2.36 Sieve {"label":"pgo_default","compile_ms":1181.5,"first_ms":79.95,"median_ms":4.07,"min_ms":4.03,"stdout_fnv":"5883acc96c1c7092","n":2000,"all":[79.95,26.43,31.76,21.25,20.93,17.90,17.34,12.47,11.58,9.59,8.
+2.45 Sieve {"label":"pgo_i7k","compile_ms":1117.7,"first_ms":84.28,"median_ms":3.59,"min_ms":3.52,"stdout_fnv":"5883acc96c1c7092","n":2000,"all":[84.28,25.67,20.58,15.75,16.60,13.75,11.38,10.63,9.44,9.88,10.48,1
+2.40 Sieve {"label":"pgo_i7k_hub","compile_ms":1198.2,"first_ms":89.28,"median_ms":3.24,"min_ms":3.19,"stdout_fnv":"5883acc96c1c7092","n":2000,"all":[89.28,29.03,18.12,12.00,12.01,10.60,9.58,10.03,10.50,10.06,9.
+Bounce {"label":"unsplit_hugeC2","compile_ms":426.2,"first_ms":146.82,"median_ms":11.03,"min_ms":10.95,"stdout_fnv":"12352c024010401a","n":782,"all
+Queens {"label":"unsplit_hugeC2","compile_ms":410.4,"first_ms":121.43,"median_ms":9.28,"min_ms":9.09,"stdout_fnv":"f6167b2bc83cc1c5","n":965,"all":
+Sieve {"label":"unsplit_hugeC2","compile_ms":416.8,"first_ms":87.63,"median_ms":4.52,"min_ms":4.47,"stdout_fnv":"5883acc96c1c7092","n":1820,"all":

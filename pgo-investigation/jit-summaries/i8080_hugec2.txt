@@ -1,0 +1,20 @@
+# /tmp/claude-1000/-home-bernhard-Dokumente-MasterThesis-Endive-endive-pgo-splitting/d475b00f-62f2-4d47-ac28-b00536ce8a86/scratchpad/jit/i8080_hugec2.xml: 34 tasks over 16 generated methods
+# totals: {'c2_tasks': 17, 'c2_ok': 17, 'c2_helper_fail': 1860, 'c2_helper_ok': 78, 'c1_fail:out of virtual registers in LIR generator': 1}
+func_5                       L4          bc=    92 start=   2.74s done=2.76s dur= 0.02s ok=True nm=  7376 inl=  2435 helperOK=   9 helperFAIL=   0 [] 
+func_18                      L4          bc=    91 start=   2.78s done=2.8s dur= 0.02s ok=True nm=  7744 inl=  2676 helperOK=  10 helperFAIL=   0 [] 
+func_16                      L4          bc=   114 start=   2.76s done=2.78s dur= 0.02s ok=True nm=  8384 inl=  2628 helperOK=  10 helperFAIL=   0 [] 
+func_21                      L4          bc=    92 start=   2.79s done=2.81s dur= 0.02s ok=True nm=  7376 inl=  2435 helperOK=   9 helperFAIL=   0 [] 
+func_20                      L4          bc=    92 start=   2.78s done=2.79s dur= 0.02s ok=True nm=  6872 inl=  2164 helperOK=   8 helperFAIL=   0 [] 
+func_15                      L4          bc=    92 start=   0.37s done=0.39s dur= 0.02s ok=True nm=  7824 inl=  2435 helperOK=   9 helperFAIL=   0 [] 
+func_13                      L4          bc=   113 start=   2.80s done=2.8s dur= 0.00s ok=True nm=  1296 inl=   356 helperOK=   4 helperFAIL=   0 [] 
+func_9                       L4          bc=   104 start=   0.37s done=0.38s dur= 0.00s ok=True nm=  1088 inl=   189 helperOK=   2 helperFAIL=   0 [] 
+func_4                       L3 OSR@328  bc= 11388 start=   0.40s done=0.41s dur= 0.02s ok=False nm=     0 inl=  8004 helperOK= 290 helperFAIL= 331 [total inlining greater than DesiredMethodLimit:331] FAIL out of virtual registers in LIR generator
+func_4                       L4 OSR@328  bc= 11388 start=   0.41s done=0.43s dur= 0.02s ok=True nm=  6240 inl=     0 helperOK=   0 helperFAIL=  72 [size > DesiredMethodLimit:72] 
+func_4                       L4          bc= 11388 start=   0.43s done=0.44s dur= 0.01s ok=True nm=  2936 inl=     0 helperOK=   0 helperFAIL=  44 [size > DesiredMethodLimit:44] 
+func_4                       L4 OSR@328  bc= 11388 start=   0.45s done=0.62s dur= 0.16s ok=True nm= 42624 inl=     0 helperOK=   0 helperFAIL= 533 [size > DesiredMethodLimit:533] 
+func_4                       L4 OSR@328  bc= 11388 start=   2.80s done=2.99s dur= 0.19s ok=True nm= 47368 inl=     0 helperOK=   0 helperFAIL= 591 [size > DesiredMethodLimit:591] 
+func_4                       L4          bc= 11388 start=   2.99s done=3.24s dur= 0.25s ok=True nm= 45080 inl=     0 helperOK=   0 helperFAIL= 620 [size > DesiredMethodLimit:620] 
+func_8                       L4          bc=   102 start=   0.75s done=0.76s dur= 0.01s ok=True nm=  2528 inl=   601 helperOK=   5 helperFAIL=   0 [] 
+func_8                       L4          bc=   102 start=   3.14s done=3.15s dur= 0.01s ok=True nm=  2624 inl=   601 helperOK=   5 helperFAIL=   0 [] 
+func_14                      L4          bc=   149 start=   2.80s done=2.8s dur= 0.00s ok=True nm=  1632 inl=   277 helperOK=   3 helperFAIL=   0 [] 
+func_12                      L4          bc=   125 start=   5.10s done=5.11s dur= 0.00s ok=True nm=  1632 inl=   367 helperOK=   4 helperFAIL=   0 [] 

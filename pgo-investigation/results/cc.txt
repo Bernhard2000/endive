@@ -1,0 +1,7 @@
+i8080 "label":"cc_stock" median=:2177.51
+i8080 "label":"cc_pgo_default" median=:2850.73
+i8080 "label":"cc_x_rec" median=:1245.96
+i8080 "label":"cc_noclip_stock" median=:1714.90
+lua:Queens "label":"cc_stock" median=:9.65
+lua:Queens "label":"cc_pgo_default" median=:9.08
+lua:Queens "label":"cc_x_rec" median=:7.30
