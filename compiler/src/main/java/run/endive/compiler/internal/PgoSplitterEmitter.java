@@ -373,6 +373,15 @@ final class PgoSplitterEmitter {
         Label sharedStoreAndCall = new Label();
         Map<Integer, Label> coldTargetStubs = new TreeMap<>();
 
+        // When Chunk 0 holds a hot loop that does not include block 0, bounce through the
+        // trampoline helper to run entry block 0's chunk first and re-enter Chunk 0.
+        if (!chunkBlockSet(0).contains(0)) {
+            ensureFrameAllocated(frameSlot, asm);
+            asm.iconst(packPc(result.blockToChunk[0], result.blockToEntryIdx[0]));
+            asm.store(nextPcSlot, INT_TYPE);
+            asm.goTo(callTrampoline);
+        }
+
         // Emit Chunk 0 body blocks directly in entryCtx.
         visitedTargets.clear();
         for (int idx = 0; idx < chunk0.blocks.length; idx++) {

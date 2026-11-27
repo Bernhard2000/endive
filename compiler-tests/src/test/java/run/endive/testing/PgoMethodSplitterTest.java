@@ -1045,6 +1045,83 @@ public class PgoMethodSplitterTest {
         }
     }
 
+    @Test
+    public void residentHotLoopWorksWithSmallAndLargePrologues() {
+        // Build a function with a non-trivial entry prologue before the hot loop, plus a cold arm
+        // after the loop so resident mode triggers even when block 0 cannot fit inside Chunk 0.
+        for (int prologueAdds : new int[] {4, 180}) {
+            StringBuilder sb = new StringBuilder();
+            sb.append(
+                    "(module (func (export \"run\") (param $n i32) (param $cold i32) (result"
+                            + " i32)\n");
+            sb.append("  (local $acc i32)\n");
+            sb.append("  (local $i i32)\n");
+            appendUnusedSlotLocals(sb);
+            sb.append("  (local.set $acc (local.get $n))\n");
+            for (int k = 0; k < prologueAdds; k++) {
+                sb.append("  (local.set $acc (i32.add (local.get $acc) (i32.const ")
+                        .append((k % 7) + 1)
+                        .append(")))\n");
+            }
+            sb.append("  (loop $L\n");
+            sb.append("    (local.set $acc (i32.add (local.get $acc) (local.get $i)))\n");
+            sb.append("    (local.set $i (i32.add (local.get $i) (i32.const 1)))\n");
+            sb.append("    (br_if $L (i32.lt_s (local.get $i) (local.get $n)))\n");
+            sb.append("  )\n");
+            sb.append("  (if (local.get $cold) (then\n");
+            for (int k = 0; k < 150; k++) {
+                sb.append("    (local.set $acc (i32.add (local.get $acc) (i32.const 3)))\n");
+            }
+            sb.append("  ))\n");
+            sb.append("  (local.get $acc)))\n");
+
+            WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+            var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+            var profInst =
+                    Instance.builder(module)
+                            .withMachineFactory(
+                                    MachineFactoryCompiler.builder(module)
+                                            .withInterpreterFallback(InterpreterFallback.FAIL)
+                                            .withProfileCollector(collector)
+                                            .compile())
+                            .build();
+            profInst.export("run").apply(50, 0);
+
+            var opts =
+                    MethodSplittingOptions.builder()
+                            .withEnabled(true)
+                            .withHugeMethodLimit(1200)
+                            .withResidentHotChunk(true)
+                            .withExecutionProfile(collector.snapshot())
+                            .build();
+            var splitFactory =
+                    MachineFactoryCompiler.builder(module)
+                            .withInterpreterFallback(InterpreterFallback.FAIL)
+                            .withMethodSplitting(opts)
+                            .compile();
+            var interp = Instance.builder(module).build();
+            var actual = Instance.builder(module).withMachineFactory(splitFactory).build();
+            for (int[] args : new int[][] {{0, 0}, {10, 0}, {50, 0}, {5, 1}}) {
+                assertArrayEquals(
+                        interp.export("run").apply(args[0], args[1]),
+                        actual.export("run").apply(args[0], args[1]),
+                        "prologueAdds="
+                                + prologueAdds
+                                + " args="
+                                + java.util.Arrays.toString(args));
+            }
+            var methods = inspectBytecodeSizes(module, opts);
+            assertTrue(
+                    methods.containsKey("trampoline_func_0")
+                            && !methods.containsKey("chunk0_func_0"),
+                    () ->
+                            "Expected resident hot loop for prologueAdds="
+                                    + prologueAdds
+                                    + ": "
+                                    + methods.keySet());
+        }
+    }
+
     /**
      * Unused i64 locals push the function past the direct splitter's 255 parameter slots, forcing
      * the frame-based trampoline splitter (the one with exit store-backs and cold packing).

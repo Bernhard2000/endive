@@ -121,6 +121,7 @@ final class PgoPartitioner {
     private final int[] blockToSuper;
     private final int[][] superBlocks;
     private final int[] superBytes;
+    private final int[] superInlineCharge;
     private final boolean[] superLoopHeader;
     private final boolean[] superObservedCold;
     private final long[] superMaxCount;
@@ -218,6 +219,7 @@ final class PgoPartitioner {
         this.numSuper = rootMap.size();
         this.superBlocks = new int[numSuper][];
         this.superBytes = new int[numSuper];
+        this.superInlineCharge = new int[numSuper];
         this.superLoopHeader = new boolean[numSuper];
         this.superObservedCold = new boolean[numSuper];
         this.superMaxCount = new long[numSuper];
@@ -226,6 +228,7 @@ final class PgoPartitioner {
         for (var list : rootMap.values()) {
             superBlocks[g] = new int[list.size()];
             int bytes = 0;
+            int inlineCh = 0;
             boolean loop = false;
             boolean allCold = hasProfile;
             long maxCnt = 0L;
@@ -234,6 +237,7 @@ final class PgoPartitioner {
                 superBlocks[g][i] = b;
                 blockToSuper[b] = g;
                 bytes += cfg.blocks[b].bytes;
+                inlineCh += cfg.blocks[b].inlineCharge;
                 loop |= cfg.blocks[b].loopHeader;
                 if (hasProfile && blockCounts[b] > 0) {
                     allCold = false;
@@ -241,6 +245,7 @@ final class PgoPartitioner {
                 maxCnt = Math.max(maxCnt, blockCounts[b]);
             }
             superBytes[g] = bytes;
+            superInlineCharge[g] = inlineCh;
             superLoopHeader[g] = loop;
             superObservedCold[g] = allCold;
             superMaxCount[g] = maxCnt;
@@ -310,7 +315,8 @@ final class PgoPartitioner {
         }
 
         int nextId = 0;
-        chunkSupers.add(growSuper(nextId, seed, assign, hotBudget, coldBudget, false));
+        List<Integer> initialSeeds = buildHotSeeds(seed, hotBudget, coldBudget);
+        chunkSupers.add(growSuper(nextId, initialSeeds, assign, hotBudget, coldBudget, false));
         chunkCold.add(false);
         nextId++;
 
@@ -452,21 +458,55 @@ final class PgoPartitioner {
             }
         }
 
-        // Ensure block 0's chunk is chunk 0 (swap with chunk 0 if refinement moved it, which is
-        // rare, so residentHotChunk and initial entry chunk stay clean).
+        // Keep block 0 in chunk 0 when it fits, or keep the hot loop as chunk 0 when resident mode
+        // is enabled (emitResidentRoot bounces from entry into trampolineHelper and re-enters chunk
+        // 0). Otherwise swap so block 0 sits in chunk 0.
         int chunkOfEntry = assign[blockToSuper[0]];
         if (chunkOfEntry > 0) {
-            var tmpS = chunkSupers.get(0);
-            chunkSupers.set(0, chunkSupers.get(chunkOfEntry));
-            chunkSupers.set(chunkOfEntry, tmpS);
-            var tmpC = chunkCold.get(0);
-            chunkCold.set(0, chunkCold.get(chunkOfEntry));
-            chunkCold.set(chunkOfEntry, tmpC);
-            for (int g = 0; g < numSuper; g++) {
-                if (assign[g] == 0) {
-                    assign[g] = chunkOfEntry;
-                } else if (assign[g] == chunkOfEntry) {
-                    assign[g] = 0;
+            int entrySuper = blockToSuper[0];
+            boolean absorbed = false;
+            if (options.residentHotChunk() && !chunkCold.get(0) && !chunkCold.get(chunkOfEntry)) {
+                List<Integer> cand0 = new ArrayList<>(chunkSupers.get(0));
+                cand0.add(entrySuper);
+                List<Integer> candFrom = new ArrayList<>(chunkSupers.get(chunkOfEntry));
+                candFrom.remove(Integer.valueOf(entrySuper));
+                boolean fromOk =
+                        candFrom.isEmpty()
+                                ? chunkSupers.size() >= 3
+                                : fits(
+                                        priceSupers(chunkOfEntry, candFrom, false),
+                                        hotBudget,
+                                        coldBudget);
+                if (fromOk && fits(priceSupers(0, cand0, false), hotBudget, coldBudget)) {
+                    chunkSupers.set(0, cand0);
+                    assign[entrySuper] = 0;
+                    if (candFrom.isEmpty()) {
+                        chunkSupers.remove(chunkOfEntry);
+                        chunkCold.remove(chunkOfEntry);
+                        for (int g = 0; g < numSuper; g++) {
+                            if (assign[g] > chunkOfEntry) {
+                                assign[g]--;
+                            }
+                        }
+                    } else {
+                        chunkSupers.set(chunkOfEntry, candFrom);
+                    }
+                    absorbed = true;
+                }
+            }
+            if (!absorbed && (!options.residentHotChunk() || chunkCold.get(0))) {
+                var tmpS = chunkSupers.get(0);
+                chunkSupers.set(0, chunkSupers.get(chunkOfEntry));
+                chunkSupers.set(chunkOfEntry, tmpS);
+                var tmpC = chunkCold.get(0);
+                chunkCold.set(0, chunkCold.get(chunkOfEntry));
+                chunkCold.set(chunkOfEntry, tmpC);
+                for (int g = 0; g < numSuper; g++) {
+                    if (assign[g] == 0) {
+                        assign[g] = chunkOfEntry;
+                    } else if (assign[g] == chunkOfEntry) {
+                        assign[g] = 0;
+                    }
                 }
             }
         }
@@ -497,13 +537,98 @@ final class PgoPartitioner {
         return buildResult(chunkBlocks, chunkCold, blockToChunk);
     }
 
+    private List<Integer> buildHotSeeds(int seed, int hotBudget, int coldBudget) {
+        int hub = findDispatchHub();
+        if (hub < 0 || cfg.blocks[hub].switchDistinctTargets < 8) {
+            return List.of(seed);
+        }
+        if (hasProfile && blockCounts[hub] <= 0) {
+            return List.of(seed);
+        }
+        int hubSuper = blockToSuper[hub];
+        if (hubSuper < 0 || hubSuper == seed || (hasProfile && superObservedCold[hubSuper])) {
+            return List.of(seed);
+        }
+        // Shortest directed path from seed to hubSuper (by C2 demand, max 16 hops) so a hot
+        // dispatch loop starts with both its loop header and dispatch hub together.
+        double[] dist = new double[numSuper];
+        Arrays.fill(dist, Double.POSITIVE_INFINITY);
+        int[] prev = new int[numSuper];
+        int[] hops = new int[numSuper];
+        Arrays.fill(prev, -1);
+        PriorityQueue<Integer> pq = new PriorityQueue<>(Comparator.comparingDouble(g -> dist[g]));
+        dist[seed] = 0.0;
+        pq.add(seed);
+        while (!pq.isEmpty()) {
+            int cur = pq.poll();
+            if (cur == hubSuper) {
+                break;
+            }
+            if (hops[cur] >= 16) {
+                continue;
+            }
+            for (int b : superBlocks[cur]) {
+                for (int s : cfg.blocks[b].successors) {
+                    int sg = blockToSuper[s];
+                    if (sg < 0 || sg == cur || (hasProfile && superObservedCold[sg])) {
+                        continue;
+                    }
+                    double step =
+                            superBytes[sg]
+                                    + (options.inlineLimit() > 0 ? superInlineCharge[sg] : 0);
+                    double nd = dist[cur] + Math.max(1.0, step);
+                    if (nd < dist[sg]) {
+                        dist[sg] = nd;
+                        prev[sg] = cur;
+                        hops[sg] = hops[cur] + 1;
+                        pq.add(sg);
+                    }
+                }
+            }
+        }
+        if (prev[hubSuper] < 0) {
+            return List.of(seed);
+        }
+        List<Integer> preseed = new ArrayList<>();
+        for (int g = hubSuper; g >= 0; g = prev[g]) {
+            preseed.add(g);
+            if (g == seed) {
+                break;
+            }
+        }
+        java.util.Collections.reverse(preseed);
+        if (preseed.get(0) != seed) {
+            return List.of(seed);
+        }
+        if (fits(priceSupers(0, preseed, false), hotBudget, coldBudget)) {
+            return preseed;
+        }
+        return List.of(seed);
+    }
+
     private List<Integer> growSuper(
             int id, int seed, int[] assign, int hotBudget, int coldBudget, boolean cold) {
-        List<Integer> list = new ArrayList<>();
-        list.add(seed);
-        assign[seed] = id;
+        return growSuper(id, List.of(seed), assign, hotBudget, coldBudget, cold);
+    }
+
+    private List<Integer> growSuper(
+            int id,
+            List<Integer> initialSupers,
+            int[] assign,
+            int hotBudget,
+            int coldBudget,
+            boolean cold) {
+        List<Integer> list = new ArrayList<>(initialSupers);
+        for (int s : initialSupers) {
+            assign[s] = id;
+        }
         Map<Integer, Long> frontier = new LinkedHashMap<>();
-        expandFrontier(seed, assign, frontier);
+        for (int s : initialSupers) {
+            expandFrontier(s, assign, frontier);
+        }
+        for (int s : initialSupers) {
+            frontier.remove(s);
+        }
         // A candidate that did not fit is not priced again when another neighbour re-adds it to
         // the frontier: the chunk only grows, so it would (almost always) fail again, and the
         // re-pricing made growth quadratic in the number of pricing calls.
@@ -517,7 +642,12 @@ final class PgoPartitioner {
                 if (rejected.get(cand) || (!cold && superObservedCold[cand])) {
                     continue;
                 }
-                double density = e.getValue() / Math.max(1.0, superBytes[cand]);
+                double cost =
+                        superBytes[cand]
+                                + (!cold && options.inlineLimit() > 0
+                                        ? superInlineCharge[cand]
+                                        : 0);
+                double density = e.getValue() / Math.max(1.0, cost);
                 if (density > bestDensity) {
                     bestDensity = density;
                     best = cand;
@@ -550,11 +680,7 @@ final class PgoPartitioner {
         }
     }
 
-    private void threadDispatchHub(
-            List<List<Integer>> chunkBlocks,
-            List<Boolean> chunkCold,
-            int hotBudget,
-            int coldBudget) {
+    private int findDispatchHub() {
         int numBlocks = cfg.blocks.length;
         int hub = -1;
         long hubCount = -1L;
@@ -573,6 +699,16 @@ final class PgoPartitioner {
                 hubTargets = blk.switchDistinctTargets;
             }
         }
+        return hub;
+    }
+
+    private void threadDispatchHub(
+            List<List<Integer>> chunkBlocks,
+            List<Boolean> chunkCold,
+            int hotBudget,
+            int coldBudget) {
+        int numBlocks = cfg.blocks.length;
+        int hub = findDispatchHub();
         if (hub < 0) {
             return;
         }
@@ -746,6 +882,11 @@ final class PgoPartitioner {
                 inside.set(b);
             }
             for (int b : plans[c].blocks) {
+                // Skip replicated blocks in non-primary chunks so hub threading does not multiply
+                // the hub's outgoing edge weights across replicas.
+                if (blockToChunk[b] != c) {
+                    continue;
+                }
                 for (int s : cfg.blocks[b].successors) {
                     if (!inside.get(s)) {
                         long w = edgeWeight(b, s);
@@ -753,6 +894,23 @@ final class PgoPartitioner {
                         if (c == 0) {
                             chunk0ExitWeight += w;
                         }
+                    }
+                }
+            }
+        }
+
+        boolean hasExternalPredIntoChunk0 = false;
+        if (!chunk0Set.get(0)) {
+            for (int c = 1; c < numChunks && !hasExternalPredIntoChunk0; c++) {
+                for (int b : plans[c].blocks) {
+                    for (int s : cfg.blocks[b].successors) {
+                        if (chunk0Set.get(s)) {
+                            hasExternalPredIntoChunk0 = true;
+                            break;
+                        }
+                    }
+                    if (hasExternalPredIntoChunk0) {
+                        break;
                     }
                 }
             }
@@ -769,7 +927,7 @@ final class PgoPartitioner {
                 hasProfile && chunk0Weight > 0 && chunk0ExitWeight * 10 <= chunk0Weight;
         boolean residentEligible =
                 options.residentHotChunk()
-                        && chunk0Set.get(0)
+                        && (chunk0Set.get(0) || hasExternalPredIntoChunk0)
                         && (allOtherCold || lowExitShare)
                         && plans[0].estimatedBytes <= options.hugeMethodLimit() - 128;
 
