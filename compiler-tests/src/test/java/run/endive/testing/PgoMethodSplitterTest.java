@@ -695,60 +695,8 @@ public class PgoMethodSplitterTest {
 
     @Test
     public void coldExitSharingMatchesInterpreterAndKeepsHotPathTogether() {
-        // Dispatch loop over 40 arms writing 8 different locals; the profile only exercises the
-        // looping arms 0 and 1, so the other 38 hub exits are cold and may share the union store
-        // tail.
         int arms = 40;
-        StringBuilder sb = new StringBuilder();
-        sb.append("(module (func (export \"run\") (param $pc i32) (param $n i32) (result i32)\n");
-        for (int v = 0; v < 8; v++) {
-            sb.append("  (local $l").append(v).append(" i32)\n");
-        }
-        appendUnusedSlotLocals(sb);
-        sb.append("  (loop $L\n");
-        sb.append("    (block $done\n");
-        for (int k = arms - 1; k >= 0; k--) {
-            sb.append("    (block $t").append(k).append("\n");
-        }
-        sb.append("      (br_table");
-        for (int k = 0; k < arms; k++) {
-            sb.append(" $t").append(k);
-        }
-        sb.append(" $done (local.get $pc)))\n");
-        for (int k = 0; k < arms; k++) {
-            String l = "$l" + (k % 8);
-            for (int r = 0; r < 6; r++) {
-                sb.append("      (local.set ")
-                        .append(l)
-                        .append(" (i32.add (local.get ")
-                        .append(l)
-                        .append(") (i32.const ")
-                        .append(k * 7 + r + 1)
-                        .append(")))\n");
-            }
-            if (k < 2) {
-                sb.append("      (local.set $pc (select (i32.and (local.get $n) (i32.const 1))")
-                        .append(" (i32.const ")
-                        .append(arms)
-                        .append(")")
-                        .append(" (i32.gt_s (local.get $n) (i32.const 0))))\n");
-                sb.append("      (local.set $n (i32.sub (local.get $n) (i32.const 1)))\n");
-                sb.append("      (br $L))\n");
-            } else {
-                // Cold arms only need $l0 and their own local, so each exit from the hot chunk
-                // has its own (smaller) store set unless it shares the union tail.
-                sb.append("      (return (i32.add (local.get $l0) (local.get ")
-                        .append(l)
-                        .append("))))\n");
-            }
-        }
-        sb.append("  )\n");
-        sb.append("  (i32.add (i32.add (i32.add (local.get $l0) (local.get $l1))");
-        sb.append(" (i32.add (local.get $l2) (local.get $l3)))");
-        sb.append(" (i32.add (i32.add (local.get $l4) (local.get $l5))");
-        sb.append(" (i32.add (local.get $l6) (local.get $l7))))))\n");
-
-        WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+        WasmModule module = dispatchLoopModule(arms);
         var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
         var profInst =
                 Instance.builder(module)
@@ -808,6 +756,127 @@ public class PgoMethodSplitterTest {
                         && !layouts.get(true).containsKey("chunk0_func_0")
                         && layouts.get(true).size() < layouts.get(false).size(),
                 () -> "expected a resident, less fragmented layout with sharing: " + layouts);
+    }
+
+    /**
+     * Dispatch loop over {@code arms} arms writing 8 different locals; a profile of {@code
+     * run(0, 200)} only exercises the looping arms 0 and 1, so the other hub exits are cold.
+     */
+    private static WasmModule dispatchLoopModule(int arms) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module (func (export \"run\") (param $pc i32) (param $n i32) (result i32)\n");
+        for (int v = 0; v < 8; v++) {
+            sb.append("  (local $l").append(v).append(" i32)\n");
+        }
+        appendUnusedSlotLocals(sb);
+        sb.append("  (loop $L\n");
+        sb.append("    (block $done\n");
+        for (int k = arms - 1; k >= 0; k--) {
+            sb.append("    (block $t").append(k).append("\n");
+        }
+        sb.append("      (br_table");
+        for (int k = 0; k < arms; k++) {
+            sb.append(" $t").append(k);
+        }
+        sb.append(" $done (local.get $pc)))\n");
+        for (int k = 0; k < arms; k++) {
+            String l = "$l" + (k % 8);
+            for (int r = 0; r < 6; r++) {
+                sb.append("      (local.set ")
+                        .append(l)
+                        .append(" (i32.add (local.get ")
+                        .append(l)
+                        .append(") (i32.const ")
+                        .append(k * 7 + r + 1)
+                        .append(")))\n");
+            }
+            if (k < 2) {
+                sb.append("      (local.set $pc (select (i32.and (local.get $n) (i32.const 1))")
+                        .append(" (i32.const ")
+                        .append(arms)
+                        .append(")")
+                        .append(" (i32.gt_s (local.get $n) (i32.const 0))))\n");
+                sb.append("      (local.set $n (i32.sub (local.get $n) (i32.const 1)))\n");
+                sb.append("      (br $L))\n");
+            } else {
+                // Cold arms only need $l0 and their own local, so each exit from the hot chunk
+                // has its own (smaller) store set unless it shares the union tail.
+                sb.append("      (return (i32.add (local.get $l0) (local.get ")
+                        .append(l)
+                        .append("))))\n");
+            }
+        }
+        sb.append("  )\n");
+        sb.append("  (i32.add (i32.add (i32.add (local.get $l0) (local.get $l1))");
+        sb.append(" (i32.add (local.get $l2) (local.get $l3)))");
+        sb.append(" (i32.add (i32.add (local.get $l4) (local.get $l5))");
+        sb.append(" (i32.add (local.get $l6) (local.get $l7))))))\n");
+
+        return Parser.parse(Wat2Wasm.parse(sb.toString()));
+    }
+
+    @Test
+    public void decisionReportRecordsPlannerFallbackAndHotFootprint(@TempDir Path tempDir)
+            throws IOException {
+        WasmModule module = dispatchLoopModule(40);
+        var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+        Instance.builder(module)
+                .withMachineFactory(
+                        MachineFactoryCompiler.builder(module)
+                                .withInterpreterFallback(InterpreterFallback.FAIL)
+                                .withProfileCollector(collector)
+                                .compile())
+                .build()
+                .export("run")
+                .apply(0, 200);
+        ExecutionProfile profile = collector.snapshot();
+        Path report = tempDir.resolve("split-report.jsonl");
+        String previous = System.getProperty(Compiler.METHOD_SPLIT_REPORT_PROPERTY);
+        System.setProperty(Compiler.METHOD_SPLIT_REPORT_PROPERTY, report.toString());
+        try {
+            for (ExecutionProfile p : new ExecutionProfile[] {profile, null}) {
+                var opts =
+                        MethodSplittingOptions.builder()
+                                .withEnabled(true)
+                                .withHugeMethodLimit(1500)
+                                .withExecutionProfile(p)
+                                .build();
+                MachineFactoryCompiler.builder(module)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .withMethodSplitting(opts)
+                        .compile();
+            }
+        } finally {
+            if (previous == null) {
+                System.clearProperty(Compiler.METHOD_SPLIT_REPORT_PROPERTY);
+            } else {
+                System.setProperty(Compiler.METHOD_SPLIT_REPORT_PROPERTY, previous);
+            }
+        }
+        var lines = java.nio.file.Files.readAllLines(report);
+        assertEquals(2, lines.size(), () -> "one decision per compile: " + lines);
+        String profiled = lines.get(0);
+        String blind = lines.get(1);
+        // The frame-based PGO trampoline planned both; neither fell back to the structural
+        // splitter (a silent fallback hid the cold-rung bug, pgo-splitting plan 8.16).
+        for (String line : lines) {
+            assertTrue(line.contains("\"planner\":\"trampoline\""), line);
+            assertTrue(line.contains("\"fallback\":null"), line);
+            assertFalse(line.contains("\"rung\":-1"), line);
+        }
+        assertTrue(profiled.contains("\"profiled\":true"), profiled);
+        assertTrue(blind.contains("\"profiled\":false"), blind);
+        assertTrue(blind.contains("\"hot_footprint\":-1"), blind);
+        int footprint = jsonInt(profiled, "hot_footprint");
+        int bytes = jsonInt(profiled, "bytes");
+        // Two of 40 arms run: the hot code is a small part of the function.
+        assertTrue(footprint > 0 && footprint < bytes / 2, profiled);
+    }
+
+    private static int jsonInt(String line, String key) {
+        var m = java.util.regex.Pattern.compile("\"" + key + "\":(-?\\d+)").matcher(line);
+        assertTrue(m.find(), () -> key + " in " + line);
+        return Integer.parseInt(m.group(1));
     }
 
     @Test

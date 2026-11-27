@@ -21,8 +21,12 @@ from the repo root). The investigation itself did not modify the branch code; th
   `pgo.x.inlineExecOnly`, `pgo.x.trace`) and the `endive.pgoDebug` partition dump.
 - `results/fixes_final.txt` — §8.15 campaign of the applied fixes (2 forks for `new_default`/`x_rec`);
   `results/fixes_steady.txt` — the first run with the later-reverted inline-charge refinement;
-  `results/fixes_i8080_ablation.txt` — the ablation that led to reverting it. `section8_15.html` / `section8_16.html` / `section8_17.html` are the
-  §8.15–§8.17 templates filled by `build_section8.py`. §8.17 data: `results/inline_flags.txt`. §8.16 data: `results/qjs_sqlite_coldrung.txt`,
+  `results/fixes_i8080_ablation.txt` — the ablation that led to reverting it. `section8_15.html` … `section8_19.html` are the
+  §8.15–§8.19 templates filled by `build_section8.py`. §8.17 data: `results/inline_flags.txt`. §8.18 data:
+  `results/binaryen_cold_pieces.txt` (planned vs emitted cold-piece sizes from the Binaryen repo's retained trampoline reports).
+  §8.18 experiments: `results/footprint_gating_sqlite.txt` (Endive with/without the func-77 profile, blind; SQLite forks),
+  `results/split_report_{sqlite,qjs}.jsonl` (the new `-Dendive.methodSplitReport` output); the Binaryen arms and their
+  timings are committed in the Binaryen repo under `results/2026-11-27/endive-backport/`. §8.19: `results/handler_granularity.txt`. §8.16 data: `results/qjs_sqlite_coldrung.txt`,
   `results/qjs_sqlite_trigger.txt`, `results/jfr/`, `jit-summaries/{qjs,sqlite}_fixed_pgo.txt`.
 - `results/` — one JSON line per arm; `profiles/` — ExecutionProfile JSONs; `jit-summaries/` — LogCompilation
   summaries (raw XML logs were not kept).

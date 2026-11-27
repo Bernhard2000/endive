@@ -94,7 +94,7 @@ footer { margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--rule
 <header>
   <h1>Endive PGO Method Splitting &amp; Pure-Endive Profiling</h1>
   <p class="sub">Living implementation plan, architectural mapping, findings, and limitations for porting PGO splitting from <code>gitlab/experimental</code> into upstream Endive&rsquo;s <code>MethodSplitter</code>.</p>
-  <p class="meta">Upstream base: <code>8007f554</code> (<code>bytecodealliance/endive</code> <code>main</code>) &middot; Working branch: <code>pgo-splitting</code> &middot; Java 11 target &middot; Status: Phases 1&ndash;7 done; P8 planned (<a href="#s3">&sect;3</a>) &middot; Deep-dive &amp; corrected steady-state benchmarks: <a href="#s8">&sect;8</a> (2026-11-26) &middot; P0/P1 fixes applied: <a href="#s8-15">&sect;8.15</a> (2026-11-27)</p>
+  <p class="meta">Upstream base: <code>8007f554</code> (<code>bytecodealliance/endive</code> <code>main</code>) &middot; Working branch: <code>pgo-splitting</code> &middot; Java 11 target &middot; Status: Phases 1&ndash;7 done; P8.1 and P9 done, P8.2&ndash;P8.4 planned, P10 possibilities (<a href="#s3">&sect;3</a>) &middot; Deep-dive &amp; corrected steady-state benchmarks: <a href="#s8">&sect;8</a> (2026-11-26) &middot; P0/P1 fixes applied: <a href="#s8-15">&sect;8.15</a> (2026-11-27)</p>
 </header>
 
 <div class="cards">
@@ -342,8 +342,8 @@ footer { margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--rule
     <tr>
       <td><strong>P8.1</strong></td>
       <td>Planner decision report &mdash; <code>MethodSplitter.plan / planPgoTrampoline</code>, <code>Compiler.planMethodSplits</code></td>
-      <td>Port the idea of Binaryen&rsquo;s <code>SplitReporter</code>/<code>SplitStrategyRecord</code> (<a href="#s8-17">&sect;8.17</a>): record per function which planner produced the plan (PGO trampoline, PGO direct, structural fallback), the rung and resident mode, chunk / hot-chunk counts and sizes, and for a fallback the reason each rung failed (partition null, root/helper over cap, chunk&nbsp;<em>c</em> over its cap with estimate vs emitted size). Expose it through the existing <code>Info:</code> line (&ldquo;PGO&rdquo; vs &ldquo;structural fallback&rdquo;) and an opt-in JSON report; add a test that fails on an unexpected fallback. Cheap; would have caught P7.3 immediately.</td>
-      <td><span class="badge plan">Planned</span></td>
+      <td>Port the idea of Binaryen&rsquo;s <code>SplitReporter</code>/<code>SplitStrategyRecord</code> (<a href="#s8-17">&sect;8.17</a>): record per function which planner produced the plan (PGO trampoline, PGO direct, structural fallback), the rung and resident mode, chunk / hot-chunk counts and sizes, and for a fallback the reason each rung failed (partition null, root/helper over cap, chunk&nbsp;<em>c</em> over its cap with estimate vs emitted size). Expose it through the existing <code>Info:</code> line (&ldquo;PGO&rdquo; vs &ldquo;structural fallback&rdquo;) and an opt-in JSON report; add a test that fails on an unexpected fallback. Cheap; would have caught P7.3 immediately. <strong>Done 2026-11-27</strong> (<a href="#s8-18-exp">&sect;8.18</a>): <code>Info:</code> line with planner, hot footprint and per-rung fallback reasons; <code>-Dendive.methodSplitReport=&lt;file&gt;</code> JSON Lines; test <code>decisionReportRecordsPlannerFallbackAndHotFootprint</code>.</td>
+      <td><span class="badge done">Done</span></td>
     </tr>
     <tr>
       <td><strong>P8.2</strong></td>
@@ -368,6 +368,36 @@ footer { margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--rule
       <td>Evaluated and rejected (<a href="#s8-17">&sect;8.17</a>)</td>
       <td>Tuple frame / resident pieces (driver self-time 1.3&ndash;2.6%), splitting below the 8&nbsp;KB trigger (SQLite &minus;2.5%, QuickJS +3&ndash;9%), PGO hot inlining (more C2 inlining: i8080 up to +36%, SQLite +25%), indirect-call isolation (not applicable), layout/reordering passes (no effect on the JVM).</td>
       <td><span class="badge drop">Rejected</span></td>
+    </tr>
+    <tr>
+      <td><strong>&mdash;</strong></td>
+      <td>Skip the PGO trampoline for large hot footprints (<a href="#s8-18-exp">&sect;8.18</a>)</td>
+      <td>Endive: planning SQLite func&nbsp;77 (62&nbsp;KB hot footprint) without its profile gives no measurable gain (bimodal SQLite, best forks 540 vs 565&nbsp;ms; QuickJS noise). Binaryen: functions left untrampolined stay above 8&nbsp;KB, 2.5&times; slower. Footprint stays a diagnostic.</td>
+      <td><span class="badge drop">Rejected</span></td>
+    </tr>
+    <tr>
+      <td><strong>P9.1</strong></td>
+      <td>Back-port to Binaryen: cold limit &mdash; <code>gitlab/experimental</code> <code>SplitTrampoline.h</code>, <code>tools/pgo_split.py</code> (<a href="#s8-18">&sect;8.18</a>)</td>
+      <td>On the JVM entry point, keep <code>-trampoline-cold-limit</code> at the piece limit, or warn above it: a cold piece over 8&nbsp;KB runs interpreted once production input reaches it (Endive: 53% slower than blind under profile mismatch). Scale the cold budget with the rung in <code>plan()</code>; otherwise a lower cold limit brings back the &sect;8.16 all-rungs-overrun fallback (Binaryen&rsquo;s small cold pieces emit up to 6% above plan). <strong>Done</strong> in Binaryen <code>5ac8c05d</code>: warning above 7,744&nbsp;B, rung-scaled cold budget; SQLite with <code>cold-limit@64552</code> measured 1.37&ndash;1.39&times; slower even on its own profile.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P9.2</strong></td>
+      <td>Back-port to Binaryen: C2-aware defaults &mdash; <code>SplitTrampolineOptions.h</code></td>
+      <td>Run timed tests (kent machines, steady state) of <code>-trampoline-inline-limit@7000</code> and <code>-trampoline-threaded@1</code> as defaults for <code>trampoline@residual</code>. Both are Endive&rsquo;s most effective defaults. In Binaryen they are off, and TR2b has only been counted, never timed. <strong>Measured</strong> (SQLite, vendored engine): <code>inline-limit@7000</code> 1.32&times; faster &rarr; default in <code>pgo_split.py</code> (<code>5ac8c05d</code>); TR2b on top 1.7&times; slower &rarr; rejected.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P9.3</strong></td>
+      <td>Back-port to Binaryen: report fields &mdash; trampoline report in <code>SplitTrampoline.h</code></td>
+      <td>Add two fields. First, the hot footprint: bytes plus inline demand of the blocks that cover 90% of block executions, which predicts PGO&rsquo;s value per function. Second, for each overrun candidate, which method overran (driver, hot or cold piece) with planned vs model bytes; today only a generic reason is kept. <strong>Done</strong> in Binaryen <code>5ac8c05d</code>: <code>hot_footprint</code>, <code>candidates[].overran</code> / <code>transform.overran</code>.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P10</strong></td>
+      <td>Further splitting techniques (<a href="#s8-19">&sect;8.19</a>)</td>
+      <td>Possibilities, none implemented: handler-granular hot chunks (proxy via smaller <code>inlineLimit</code> negative), deoptimisation stubs for cold code, online re-splitting, SESE cold-region outlining in Endive, OSR/loop-aware entries, budget-aware memory lowering (with P8.2). Lower priority: tail duplication beyond the hub, emitted JIT directives, global partitioning.</td>
+      <td><span class="badge plan">Possible</span></td>
     </tr>
   </tbody>
 </table>
@@ -741,7 +771,7 @@ java -cp ... run.endive.cli.Cli --aot --method-splitting --profile-in /tmp/lua.p
   (under profile mismatch PGO became <strong>53% slower</strong> than blind) and cold chunks &gt;&nbsp;32&nbsp;KB can crash ASM (module compile failure).</p>
   <p><strong>Update 2026-11-27:</strong> the P0/P1 fixes of &sect;8.10 are now applied on the branch and are the new defaults; re-measured in <a href="#s8-15">&sect;8.15</a>.
   Why QuickJS and SQLite gain little over blind (and a planner-fallback bug found on the way): <a href="#s8-16">&sect;8.16</a>.
-  What else could be ported from the Binaryen splitter: <a href="#s8-17">&sect;8.17</a>.</p>
+  What else could be ported from the Binaryen splitter: <a href="#s8-17">&sect;8.17</a>; what Binaryen could take from this port, measured and partly implemented: <a href="#s8-18">&sect;8.18</a>; splitting techniques neither splitter uses yet: <a href="#s8-19">&sect;8.19</a>.</p>
 </div>
 
 <div class="cards">
@@ -1511,6 +1541,188 @@ Binaryen-only feature was checked against an Endive measurement, not taken on tr
 </table>
 <p><strong>Bottom line:</strong> the only cheap, clearly worthwhile item is decision reporting. Indirect-call promotion is the only performance feature with a measured win, and only for CPython-like guests.
 For our workloads the remaining headroom is in memory access (<code>ByteArrayMemory</code> 1.4&ndash;1.6&times;, &sect;8.16) and in the C2 inline budget the memory helpers consume, not in anything the Binaryen splitter does differently.</p>
+
+
+<h3 id="s8-18">8.18 The other direction: what the Binaryen splitter could take from the Endive port (2026-11-27)</h3>
+<p>Binaryen-split modules also end up on HotSpot: the Endive presets of <code>pgo_split.py</code> gate every driver and piece with the exact Endive oracle (&le;&nbsp;7,744&nbsp;B), and since 2026-11-26
+<code>function-splitting-trampoline@residual</code> is the default on the JVM compatibility entry point. So the HotSpot findings of &sect;8 apply to that path. They do not apply to the portable
+<code>split-large-functions</code> entry point or to V8/SpiderMonkey, where none of this was measured. Each finding below was checked against the Binaryen code at <code>fa6e51d3</code>
+(<code>gitlab/experimental/binaryen/src/passes/SplitTrampoline*.h</code>) and against Binaryen&rsquo;s retained reports, not assumed.</p>
+<table>
+  <thead><tr><th>Endive finding</th><th>Binaryen today</th><th>Verdict for Binaryen</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Cold code must stay JIT-able</strong> (&sect;8.8, &sect;8.12). Packed cold chunks &gt;&nbsp;8&nbsp;KB are never compiled (<code>HugeMethodLimit</code>). With a profile trained on Sieve, Lua Bounce ran 53% slower than blind;
+            with the cold cap at 8&nbsp;KB it ran 1.28&times; faster than blind. Matched profiles lost nothing, SQLite compile time fell 9.7&nbsp;&rarr;&nbsp;3.2&nbsp;s. Methods &gt;&nbsp;32&nbsp;KB can hit ASM&rsquo;s <code>goto_w</code> rewrite crash.</td>
+        <td><code>-trampoline-cold-limit</code> allows up to 64,552&nbsp;B, because &ldquo;code that never ran needs no JIT&rdquo; (<code>SplitTrampolinePartition.h</code> cold packing). <code>SPLITTING.md</code> says that a cold piece that later executes stays interpreted,
+            but nobody measured what that costs. The retained QuickJS <code>$23</code> runs emit cold pieces of 47.4 and 47.7&nbsp;KB model bytes. &sect;7.4 of the glue report used <code>cold-limit@60000</code>.</td>
+        <td><span class="badge done">worth porting</span> On the JVM path, keep the cold limit at the piece limit, or warn in <code>pgo_split.py</code> above it, unless the profile is known to cover production input.
+            The exact gate compiles every piece through Endive, so the ASM crash would show up as a build failure, not as a silent slowdown.</td></tr>
+    <tr><td><strong>Cold budget must shrink with the rung</strong> (&sect;8.16). Endive packed cold chunks against the full limit on every rung. The estimate undershot the emitted size by 16&ndash;36&nbsp;B,
+            so all rungs failed and SQLite&rsquo;s hottest function fell back to the structural splitter (fixed: 557&nbsp;&rarr;&nbsp;535&nbsp;ms).</td>
+        <td>The same shape. <code>plan()</code> sets <code>p-&gt;coldLimit = options.coldLimit</code> on every rung (<code>SplitTrampoline.h</code>). Cold blocks pack in reverse post-order regardless of the rung, so every candidate gets the same cold pieces.
+            The emitter checks them against that same limit (<code>SplitTrampolineEmitter.h</code> fit gate). Measured planning error: large cold pieces are <em>over</em>-estimated (64.5&nbsp;KB planned &rarr; 47.5&nbsp;KB emitted model), small ones
+            under-estimated by up to 6% (TPC-H fn&nbsp;517: 4,202&nbsp;&rarr;&nbsp;4,467&nbsp;B; fn&nbsp;694: 4,179&nbsp;&rarr;&nbsp;4,406&nbsp;B; <code>results/binaryen_cold_pieces.txt</code>).</td>
+        <td><span class="badge done">worth porting</span> together with the row above. It is harmless at 60&ndash;64&nbsp;KB, but once the cold limit is near the piece limit, a cold piece planned just under it overruns on all ten candidates and at every heat level, and the function is restored whole.
+            Fix: plan with <code>coldLimit &times; rung</code> and keep the emitted check at the real limit (~3 lines).</td></tr>
+    <tr><td><strong>C2&rsquo;s inline budget beats fewer crossings</strong> (&sect;8.5, &sect;8.7). <code>inlineLimit=7000</code> was the single most effective knob. Lua with 98.7% fewer crossings got slower.
+            A crossing into a single-entry chunk costs only ~1.3&nbsp;ns (~10&nbsp;ns into a 159-entry chunk). It is now the default with and without a profile (&sect;8.15).</td>
+        <td><code>-trampoline-inline-limit</code> defaults to 0 in the pass and in <code>pgo_split.py</code>. <code>grow()</code> fills each piece by flow density until nothing fits, and the ladder emits the candidate with the fewest predicted dispatches first.
+            Binaryen&rsquo;s own evidence points the same way: SQLite tuple + <code>inline-limit@7000</code> took 1.010&times; PR&nbsp;#270&rsquo;s steady time, against 1.392&times; for the shadow-stack trampoline (one laptop run, scratch, <code>SPLITTING.md</code>).</td>
+        <td><span class="badge plan">worth testing</span> as the default on the JVM entry point (with the <code>auto</code>/tuple frame; with a memory frame the charged sync sites fragment the partition). Needs timed runs on the kent machines.
+            The &ldquo;fewest dispatches first&rdquo; ordering is then right, because every candidate already meets the C2 budget.</td></tr>
+    <tr><td><strong>Hub threading pays when it is timed</strong> (&sect;8.6). In Endive, cold-exit sharing + inline7k on i8080 went 1,390&nbsp;&rarr;&nbsp;1,242&ndash;1,266&nbsp;ms with hub threading added.
+            Without a profile, inline7k + hub on Lua comes close to the best PGO layout. On by default since &sect;8.15.</td>
+        <td><code>-trampoline-threaded</code> (TR2b) is off by default and was only counted, never timed: 20% fewer dispatches on QuickJS <code>$23</code> (<code>TR_TRAMPOLINE_SPLIT.md</code>). Threading also plans pieces at 0.6&times; the budget, before replication.</td>
+        <td><span class="badge plan">worth testing</span> in the same timed run as the inline limit. Endive replicates the hub without shrinking the budget, so the result may not carry over.</td></tr>
+    <tr><td><strong>Hot footprint predicts the value of PGO</strong> (&sect;8.16). Take the bytes plus inline demand of the blocks that cover 90% of block executions. Below ~8&nbsp;KB, PGO gained a lot (i8080 3.8&nbsp;KB 1.9&times;, binjgb 7.1&nbsp;KB 2.4&times;, SQLite fn&nbsp;1120 4.5&nbsp;KB 1.7&times;).
+            Above ~25&nbsp;KB, blind &asymp; PGO (VDBE 62&nbsp;KB 1.07&times;, QuickJS fn&nbsp;297 84&nbsp;KB 1.16&times;).</td>
+        <td>The trampoline report has per-node counts, bytes and inline charges, but no summary of how big the hot code is.</td>
+        <td><span class="badge done">worth porting</span> Cheap: one report field per function. <code>pgo_split.py</code> can use it to choose <code>@set</code> / <code>first-set</code> roots, and the thesis can use it to explain per-function results.</td></tr>
+    <tr><td><strong>Refusals must say which method overran</strong> (&sect;8.16, P8.1). Endive found its cold-rung bug only by comparing estimated and emitted size per chunk.</td>
+        <td>Refusals are recorded (candidate outcome <code>overran</code>), unlike Endive&rsquo;s silent fallback. But the reason is always the generic &ldquo;emitted methods exceed the model budget&rdquo;, and the helpers are removed before their sizes reach the report.
+            The top-level <code>verdict</code> describes the planned partition, so <code>el8-cold64.tr.json</code> says <code>"ok"</code> while <code>transform.applied</code> is <code>false</code>.</td>
+        <td><span class="badge done">worth porting</span> Cheap: record per candidate which method overran (driver, hot or cold piece) with planned vs model bytes.</td></tr>
+    <tr><td><strong>Price exits per exit only with a frequency cut-off</strong> (&sect;8.6). Endive&rsquo;s port priced a store sequence for every exit. That isolated i8080&rsquo;s dispatch hub: 2,480&nbsp;ms, against 1,786&nbsp;ms with exit stores off.
+            The fix was to let exits taken &le;&nbsp;0.1% share the union tail.</td>
+        <td>The emitter specialises at most two hot exits (&ge;&nbsp;15% of the piece&rsquo;s outflow), and the rest share the union store-back. Planning prices the union once.</td>
+        <td><span class="badge drop">already right</span> Keep it. If exit-specific stores ever get priced in the planner, apply the same cut-off.</td></tr>
+    <tr><td><strong>Flat inline charges are better than &ldquo;exact&rdquo; ones</strong> (&sect;8.15). Width-aware charges plus charging only executed blocks made i8080 9% slower and were reverted.
+            The flat charges leave slack that covers inline demand the model does not count.</td>
+        <td>Same flat 230&nbsp;B per memory site / 100&nbsp;B per global.</td>
+        <td><span class="badge drop">no change</span> Do not refine them. The measured per-width costs (&sect;8.5) are kept for reference.</td></tr>
+    <tr><td><strong>Planner compile time</strong> (&sect;8.11, &sect;8.15). The partitioner re-priced the whole chunk for every candidate and retried rejected candidates. Fixing that took SQLite from 9.6 to 2.9&nbsp;s.</td>
+        <td>Similar, but milder. <code>grow()</code> prices the whole piece for every frontier block, and a refused block can come back through <code>expand()</code> from a later neighbour. Cold packing re-prices the pending piece once per block.
+            This runs for ten candidates &times; up to six heat levels. It is quadratic, not cubic: no block ordering happens inside <code>price()</code>.</td>
+        <td><span class="badge drop">low priority</span> Only worth doing if build time matters. The fix is the same: never re-price a block that already failed for the same piece.</td></tr>
+    <tr><td><strong>Exact block and edge counts</strong> (&sect;2). Endive&rsquo;s counters sit on every CFG block and edge.</td>
+        <td>Edge weights are inferred by flow conservation from node counts. The cut prediction is exact on QuickJS <code>$23</code> (C-239).</td>
+        <td><span class="badge drop">not worth it</span> Feeding Endive profiles into Binaryen would need an offset mapping onto the post-Flatten CFG, for no known gain.</td></tr>
+    <tr><td><strong>Measurement setup</strong> (&sect;8.2, &sect;8.9, &sect;8.16). The memory backend dominates: <code>ByteArrayMemory</code> made SQLite 1.58&times;, QuickJS 1.42&times; and i8080 1.75&times; faster, and PGO&rsquo;s relative gain grows with it.
+            Windows of 5 + 7 invocations measured JIT warm-up. Because C2 does its own intra-method PGO, the profile adds only 0.97&ndash;1.21&times; on HotSpot.</td>
+        <td>Applies to every Binaryen-on-Endive timing.</td>
+        <td><span class="badge plan">methodology</span> Pin and report the memory backend and use time-based steady state. In the thesis, read Binaryen PGO gains on HotSpot as chunk-membership effects: C2 already does branch layout and speculation itself.</td></tr>
+  </tbody>
+</table>
+<p><strong>Bottom line (before the experiments):</strong> three code changes for Binaryen&rsquo;s JVM entry point, in this order:</p>
+<ol>
+  <li>keep the cold limit at the piece limit, and scale it with the rung. The two belong together: lowering the limit exposes the rung bug.</li>
+  <li>run timed tests of <code>inline-limit@7000</code>, and of TR2b threading, as defaults.</li>
+  <li>add two cheap report fields: hot footprint, and which method overran.</li>
+</ol>
+<p>The rest confirms Binaryen&rsquo;s current design: few specialised exits, flat inline charges, inferred edge weights. None of it was tested on V8 or SpiderMonkey, where the 8&nbsp;KB JIT cliff for cold code does not exist in this form.</p>
+
+<h4 id="s8-18-exp">Quick experiments and what was implemented (2026-11-27)</h4>
+<p>Short local runs, as asked: one laptop, load-gated, 12&nbsp;s of guest time per arm, median of the last 7 invocations, one JVM per arm unless two values are given.
+Binaryen arms use SQLite with the <code>results/2026-11-03/pr270-h1</code> recipe (<code>trampoline@residual</code>, <code>-frame@auto</code>; functions <code>$54</code>, <code>$179</code> and <code>$630</code> get trampolined),
+built with <code>fa6e51d3</code> plus the changes below. They are timed with Endive&rsquo;s own splitter off, on the Binaryen repo&rsquo;s vendored engine (<code>fec0cbf4</code> jars) and on this branch&rsquo;s tree.
+Every arm produced the same guest output. Lua is not in the table, because with the default Binaryen pipeline no Lua function reaches the trampoline (region enforcement already clears them).</p>
+<table>
+  <thead><tr><th>Binaryen arm (SQLite)</th><th class="num">vendored engine (ms)</th><th class="num">branch tree, splitter off (ms)</th><th>Reading</th></tr></thead>
+  <tbody>
+    <tr><td>residual defaults</td><td class="num">873 / 837</td><td class="num">786 / 788</td><td>baseline</td></tr>
+    <tr><td><code>-trampoline-inline-limit@7000</code></td><td class="num"><strong>651 / 644</strong></td><td class="num">629 / 630</td><td><span class="badge done">adopted</span> 1.25&ndash;1.32&times; faster</td></tr>
+    <tr><td>+ <code>-trampoline-threaded@1</code> (TR2b)</td><td class="num">&mdash;</td><td class="num">1,346</td><td><span class="badge drop">rejected</span> the threaded driver of <code>$179</code> is 9,309&nbsp;B &gt; 7,744 on 5 of 10 candidates, so it is emitted at rung 0.75</td></tr>
+    <tr><td><code>-trampoline-cold-limit@64552</code></td><td class="num">1,186</td><td class="num">1,081 / 1,066</td><td><span class="badge warn">1.37&ndash;1.39&times; slower</span> on its own profile: a 9.4&nbsp;KB cold piece of <code>$54</code> runs and stays interpreted</td></tr>
+    <tr><td><code>-trampoline-cold-limit@7000</code></td><td class="num">&mdash;</td><td class="num">805</td><td>neutral; the cold-rung failure did not trigger (cold pieces emit smaller than planned), so the rung scaling only prevents it</td></tr>
+    <tr><td>trampoline off</td><td class="num">&mdash;</td><td class="num">1,994</td><td rowspan="2">Skipping the trampoline for large-footprint functions leaves them above 8&nbsp;KB, so they run interpreted: 2.5&times; slower. Not an option for Binaryen.</td></tr>
+    <tr><td><code>@set</code> = only <code>$179</code> (small footprint) + inline limit</td><td class="num">&mdash;</td><td class="num">1,929</td></tr>
+  </tbody>
+</table>
+<p><strong>Should Endive skip the PGO trampoline when the hot footprint is far above C2&rsquo;s budget?</strong> Tested by removing the profile of SQLite func&nbsp;77 (footprint 62&nbsp;KB; it is then planned profile-free) and of QuickJS func&nbsp;297 (84&nbsp;KB).
+SQLite on this branch is bimodal between JVMs (about 540 or 670&nbsp;ms), so five forks were run for SQLite:</p>
+<ul>
+  <li>full profile: 540, 662, 667, 678, 688&nbsp;ms (median 667);</li>
+  <li>without the func-77 profile: 565, 568, 575, 698, 715&nbsp;ms (median 575);</li>
+  <li>no profile at all: 578, 603, 617, 636&nbsp;ms (median 610; four forks).</li>
+</ul>
+<p>The best forks keep the &sect;8.16 order (full profile 540 &lt; no func-77 profile 565 &lt; no profile 578). The medians are dominated by which mode the JVM lands in. QuickJS Sieve: 38.98 vs 39.47&nbsp;ms (noise).
+Compile time changed by &le;&nbsp;0.3&nbsp;s. The structural fallback for func&nbsp;77 had already cost 4% in &sect;8.16. <strong>Verdict: no measurable gain, so Endive keeps the PGO trampoline for every function.</strong>
+The hot footprint stays a diagnostic in the decision report, not a planner switch. The bimodality itself is a methodology item: SQLite comparisons on this branch need &ge;&nbsp;5 forks.</p>
+<p><strong>Implemented and committed locally:</strong></p>
+<ul>
+  <li><strong>Binaryen</strong> (<code>gitlab/experimental</code> <code>5ac8c05d</code>, branch <code>experimental</code>):
+    <ul>
+      <li><code>pgo_split.py</code> passes <code>-trampoline-inline-limit@7000</code> by default under <code>--trampoline residual|set</code> with the auto/tuple frame (0 turns it off), and warns when a cold limit exceeds 7,744&nbsp;B.</li>
+      <li>Cold pieces are planned against <code>cold-limit &times; rung</code>.</li>
+      <li>The trampoline report gains <code>candidates[].overran</code> / <code>transform.overran</code> (which method overran, planned vs model bytes) and <code>hot_footprint</code>.</li>
+      <li>Lit fixtures extended; 99/99 function-splitting fixtures and the tool tests pass. Artifacts are in <code>results/2026-11-27/endive-backport/</code>.</li>
+    </ul></li>
+  <li><strong>Endive</strong> (this branch): the P8.1 decision report.
+    <ul>
+      <li>The <code>Info:</code> line names the planner (<code>direct</code>, <code>trampoline</code>, <code>structural-trampoline</code>) and the hot footprint, and for a fallback the reason each rung failed.</li>
+      <li><code>-Dendive.methodSplitReport=&lt;file&gt;</code> writes one JSON line per split function.</li>
+      <li>On SQLite and QuickJS it reports 0 fallbacks and reproduces the &sect;8.16 footprints (func&nbsp;77: 61,924&nbsp;B; QuickJS 297: 84,227&nbsp;B; QuickJS 45: 29,679&nbsp;B).</li>
+    </ul></li>
+</ul>
+
+
+
+<h3 id="s8-19">8.19 Splitting techniques neither splitter uses yet (possibilities, 2026-11-27)</h3>
+<p>A survey of techniques from compilers, JIT VMs and interpreter construction that neither the Endive port nor the Binaryen splitter uses. The Binaryen ledger already closed several of them on its own terms: path specialisation (L4), DP cut planning, inline-enabling micro-splitting, raised JVM inliner envelopes and layout (<code>FEATURE_STATUS_AND_ROADMAP.md</code> &sect;5.4). They are listed here only where the Endive side changes the premise.
+None is implemented. The expected value is judged against what &sect;8 measured on HotSpot:</p>
+<ul>
+  <li>a crossing into a single-entry chunk costs only ~1.3&nbsp;ns;</li>
+  <li>C2&rsquo;s 8&nbsp;KB inline budget, and the memory accessors that eat it, are the binding constraint;</li>
+  <li>for interpreter-style guests the hot code is 4&ndash;10&times; one C2 method;</li>
+  <li>code above 8&nbsp;KB is never JIT-compiled.</li>
+</ul>
+<table>
+  <thead><tr><th>Technique</th><th>Idea and what it targets</th><th>Evidence so far / expected value</th><th>Effort</th><th>Assessment</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Handler-granular hot chunks</strong> (&ldquo;call threading&rdquo; of interpreter loops)</td>
+        <td>Give each hot opcode handler (or small group) its own method behind a <code>tableswitch</code>&nbsp;&rarr;&nbsp;<code>invokestatic</code> dispatcher. Each handler gets its own 8&nbsp;KB C2 budget, so its memory accessors are inlined.
+            This attacks &sect;8.16&rsquo;s &ldquo;hot code is 4&ndash;10&times; one C2 method&rdquo; head-on, instead of packing many handlers into a multi-entry chunk. There, C2&rsquo;s <code>MinInlineFrequencyRatio</code> refuses inlining at sites below 1% of the chunk&rsquo;s invocations.</td>
+        <td>Proxy tried (smaller hot chunks through a lower <code>inlineLimit</code>, one fork each, 10&nbsp;s): QuickJS Sieve 39.72 / 41.69 / 39.13&nbsp;ms at 7000 / 4000 / 2500 (noise, &plusmn;5% between forks).
+            Lua Bounce 8.88 / 9.15 / 9.55&nbsp;ms, so smaller multi-entry chunks get worse (<code>results/handler_granularity.txt</code>). The proxy keeps multi-entry chunks, though. The real test needs single-entry handler methods, which the partitioner cannot express today.</td>
+        <td>medium (partitioner objective: one entry per hot chunk, budget per handler)</td>
+        <td><span class="badge plan">possible; proxy negative</span></td></tr>
+    <tr><td><strong>Cold code as deoptimisation stubs</strong> (uncommon traps into Endive&rsquo;s interpreter)</td>
+        <td>Like HotSpot&rsquo;s uncommon traps: an observed-cold block becomes a stub that hands the frame (locals, operand stack, PC) to <code>InterpreterMachine</code> at that instruction. Cold code never becomes JVM bytecode.
+            This removes cold chunks, their size and compile time, and the ASM &gt;&nbsp;32&nbsp;KB risk entirely.</td>
+        <td>Under profile mismatch it is worse than today&rsquo;s cold chunks: Endive&rsquo;s interpreter is ~100&times; slower than JIT code (&sect;2), so it needs a re-split trigger (see the next row). Endive&rsquo;s interpreter enters only at function entry; mid-function entry is new work. The gain is compile time and module size, not steady state.</td>
+        <td>high</td>
+        <td><span class="badge plan">possible</span> only together with online re-splitting</td></tr>
+    <tr><td><strong>Online (tiered) re-splitting</strong></td>
+        <td>Endive compiles at run time, so it can start with the profile-free split plus the cheap <code>long[]</code> counters. After N invocations it re-plans the hot over-limit functions with the measured profile and swaps them in behind an indirection, as tiered JITs do.
+            This removes the offline profile and the profile-mismatch cliff (&sect;8.8) altogether.</td>
+        <td>The profile is worth 1.0&ndash;1.21&times; on HotSpot (&sect;8.9/&sect;8.15) and most of the gain is profile-free. Online re-splitting would reach i8080&rsquo;s 1.21&times; without a training run. It costs counter overhead until the swap and one more compile. It needs a call indirection Endive does not have, a per-function class or <code>MutableCallSite</code>.</td>
+        <td>high</td>
+        <td><span class="badge plan">possible</span> best fit for the thesis&rsquo; &ldquo;no training input&rdquo; scenario</td></tr>
+    <tr><td><strong>SESE cold-region outlining inside Endive</strong> (Binaryen&rsquo;s base mechanism, not ported)</td>
+        <td>Move single-entry/single-exit cold regions into static helper methods (live-ins as arguments, a route code as the result) and keep the hot path in the original method. There is no driver loop, no frame and no PC dispatch.
+            The Endive port only has linear-window direct splits and the trampoline.</td>
+        <td>It fits functions with a small hot footprint and a large cold mass (i8080 3.8&nbsp;KB, SQLite func&nbsp;1120 4.5&nbsp;KB, &sect;8.16): the hot path could run with no crossing at all. Those already gain 1.7&ndash;2.4&times; with the resident trampoline, so the extra headroom is the ~1.3&nbsp;ns crossings and the driver. Probably small.</td>
+        <td>medium</td>
+        <td><span class="badge plan">possible</span> measure crossings on i8080 first</td></tr>
+    <tr><td><strong>Tail duplication / superblocks beyond the hub</strong></td>
+        <td>Hub threading replicates only the dispatch hub. Generalised tail duplication would copy small join blocks into every hot predecessor&rsquo;s chunk, so hot traces become single-entry superblocks with side exits.</td>
+        <td>Binaryen&rsquo;s L4 gate failed on path concentration and side-exit width, but Endive has exact edge counts and cheaper crossings. &sect;8.7 says fewer crossings do not pay on HotSpot unless they also shrink multi-entry chunks. Low.</td>
+        <td>medium</td>
+        <td><span class="badge drop">low priority</span></td></tr>
+    <tr><td><strong>OSR- and loop-aware chunk entries</strong></td>
+        <td>Hot loops in single-entry functions run in OSR code, and hot chunks were recompiled 2&ndash;7&times; (&sect;8.5). The partitioner could constrain every hot natural loop to lie wholly inside one chunk with its header as the chunk&rsquo;s first entry.
+            It could also peel the first iteration into the caller, so each chunk is entered at the top and compiled normally instead of through OSR.</td>
+        <td>Affects warm-up more than steady state. The resident mode for hot loops that do not contain block&nbsp;0 (P8.4) is the related open item. Unmeasured.</td>
+        <td>small&ndash;medium</td>
+        <td><span class="badge plan">possible</span> warm-up metric needed</td></tr>
+    <tr><td><strong>Splitter-emitted JIT directives</strong></td>
+        <td>The splitter knows which methods are hot chunks, cold chunks and memory helpers. Today only HotSpot flags tune this. Endive could emit a <code>CompileCommand</code> file (or <code>-XX:CompileCommandFile</code> fragment) with <code>dontinline</code> for calls into cold chunks and <code>inline</code> for accessors in hot chunks.</td>
+        <td>&sect;8.5: forcing accessor inlining gave x_rec 1,246&nbsp;ms against ~1,264 without it, and the fixed layout already gets the inlining. Raising the inliner envelope hurt (i8080 +36%, SQLite +25%, &sect;8.17). Binaryen closed this as &ldquo;raised inliner envelopes&rdquo;. Low.</td>
+        <td>small</td>
+        <td><span class="badge drop">low priority</span></td></tr>
+    <tr><td><strong>Global capacity-constrained partitioning</strong> (multilevel / ILP)</td>
+        <td>Replace greedy growth + 4-pass refinement with a k-way graph partition under per-chunk C2 demand. It would minimise crossings weighted by chunk entry count (the 1.3 vs 10&nbsp;ns difference).</td>
+        <td>Binaryen closed DP cut planning unless an alternative cut gives &ge;&nbsp;10% fewer crossings. On HotSpot crossings are cheap and the demand constraint dominates (&sect;8.7). Low, except as an optimality bound for the greedy result.</td>
+        <td>medium&ndash;high</td>
+        <td><span class="badge drop">low priority</span> useful as a bound only</td></tr>
+    <tr><td><strong>Budget-aware memory-access lowering in hot chunks</strong></td>
+        <td>A splitting-adjacent code-generation change: inside a hot chunk, load the memory base once into a local and emit bounds-check-combined accesses directly (or call one accessor per basic block). Each access then charges far less than 223&ndash;359&nbsp;B of DML, and more code fits per chunk.</td>
+        <td>The largest remaining lever (&sect;8.16: 25&ndash;30% of samples are accessors; <code>ByteArrayMemory</code> 1.42&ndash;1.75&times;). It overlaps P8.2. It changes the runtime contract (memory growth, bounds checks).</td>
+        <td>high</td>
+        <td><span class="badge plan">possible</span> via P8.2</td></tr>
+  </tbody>
+</table>
+<p><strong>Ranking:</strong> handler-granular chunks and budget-aware memory lowering target the constraint &sect;8 found binding (C2&rsquo;s per-method inline budget). Online re-splitting targets the profile-mismatch and training-input problem. The rest address crossings or warm-up, which matter less on HotSpot.</p>
 
 <!-- S8-END -->
 

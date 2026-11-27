@@ -223,7 +223,7 @@ SECTION = """
   (under profile mismatch PGO became <strong>53% slower</strong> than blind) and cold chunks &gt;&nbsp;32&nbsp;KB can crash ASM (module compile failure).</p>
   <p><strong>Update 2026-11-27:</strong> the P0/P1 fixes of &sect;8.10 are now applied on the branch and are the new defaults; re-measured in <a href="#s8-15">&sect;8.15</a>.
   Why QuickJS and SQLite gain little over blind (and a planner-fallback bug found on the way): <a href="#s8-16">&sect;8.16</a>.
-  What else could be ported from the Binaryen splitter: <a href="#s8-17">&sect;8.17</a>.</p>
+  What else could be ported from the Binaryen splitter: <a href="#s8-17">&sect;8.17</a>; what Binaryen could take from this port, measured and partly implemented: <a href="#s8-18">&sect;8.18</a>; splitting techniques neither splitter uses yet: <a href="#s8-19">&sect;8.19</a>.</p>
 </div>
 
 <div class="cards">
@@ -503,6 +503,10 @@ Semantics are preserved by construction (the union store tail writes a superset 
 @@section_816@@
 
 @@section_817@@
+
+@@section_818@@
+
+@@section_819@@
 <!-- S8-END -->
 """
 
@@ -604,6 +608,8 @@ SECTION = SECTION.replace("@@fixes_section@@", fixes_section())
 SECTION = SECTION.replace("@@section_816@@", (ROOT / "pgo-investigation" / "section8_16.html").read_text()
                           .replace("@@fig_amdahl@@", scope(fig_amdahl(), "s8f8-")))
 SECTION = SECTION.replace("@@section_817@@", (ROOT / "pgo-investigation" / "section8_17.html").read_text())
+SECTION = SECTION.replace("@@section_818@@", (ROOT / "pgo-investigation" / "section8_18.html").read_text())
+SECTION = SECTION.replace("@@section_819@@", (ROOT / "pgo-investigation" / "section8_19.html").read_text())
 
 S6_NOTE = """<!-- S8-NOTE --><div class="callout amber">
   <p><strong>Superseded (see <a href="#s8">&sect;8</a>):</strong> the 5&nbsp;warm-up&nbsp;+&nbsp;7 window below falls inside HotSpot&rsquo;s compile storm, and the &ldquo;stock_blind&rdquo; column does not match upstream

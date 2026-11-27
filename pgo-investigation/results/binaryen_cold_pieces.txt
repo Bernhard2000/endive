@@ -1,0 +1,17 @@
+# Binaryen trampoline cold pieces: planned (partition estimate) vs emitted model bytes
+# source: gitlab/experimental results/*/ *.tr.json / *.trampoline.json with cold_limit set (Binaryen fa6e51d3 tree)
+# file  function  cold_limit  applied  budget_rung  [(planned, model) per cold piece]
+results/2026-11-02/tr-pgo-ideas/runs/repo-cold64.tr.json 23 64552 True 0.75 [(64538, 47549), (64545, 47964), (16626, 13935)] 
+results/2026-11-02/tr-pgo-ideas/runs/f-own-ch8-cold64.tr.json 23 64552 True 1 [(64335, 47293), (64481, 47804), (18413, 14999)] 
+results/2026-11-02/tr-pgo-ideas/runs/f-own-ch2-cold64.tr.json 23 64552 True 1 [(64335, 47297), (64481, 47808), (18413, 15003)] 
+results/2026-11-02/tr-pgo-ideas/runs/el8-cold64.tr.json 23 64552 False 0.75 [(64538, None), (64545, None), (16626, None)] reason=emitted methods exceed the model budget
+results/2026-11-10/pp-static/gates/tpch/gc-first54-cold.trampoline.json 54 60000 True 0.75 [(59964, 46931), (32430, 26430)] 
+results/2026-11-10/pp-static/gates/tpch/gc-first54-cold.trampoline.json 0 60000 True 1 [(8012, 7060)] 
+results/2026-11-10/pp-static/gates/tpch/gc-first54-cold.trampoline.json 391 60000 True 0.85 [(3442, 3419)] 
+results/2026-11-10/pp-static/gates/tpch/gc-first54-cold.trampoline.json 517 60000 True 0.9 [(4202, 4467)] 
+results/2026-11-10/pp-static/gates/tpch/gc-first54-cold.trampoline.json 628 60000 True 0.9 [(5238, 5211)] 
+results/2026-11-10/pp-static/gates/tpch/gc-first54-cold.trampoline.json 694 60000 True 0.95 [(4179, 4406)] 
+results/2026-11-10/pp-static/gates/tpch/gc-first54-cold.trampoline.json 795 60000 True 1 [(4032, 3544)] 
+results/2026-11-02/tr-pgo-ideas/runs/own-ch8-cold64.tr.json 23 64552 True 0.75 [(64543, 47635), (64546, 48070), (17320, 14458)] 
+results/2026-11-02/tr-pgo-ideas/runs/f-cold64.tr.json 23 64552 True 1 [(64551, 47394), (64514, 47732), (17536, 14299)] 
+results/2026-11-02/tr-pgo-ideas/runs/ch8-cold64.tr.json 23 64552 True 0.75 [(64538, 47540), (64545, 47956), (16626, 13927)] 

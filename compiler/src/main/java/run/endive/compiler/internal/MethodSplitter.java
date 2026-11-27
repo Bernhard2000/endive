@@ -75,6 +75,13 @@ final class MethodSplitter {
         final MethodSplittingOptions options;
         final ExecutionProfile.FunctionProfile funcProfile;
         final boolean resident;
+        // Decision record (compiler/METHOD_SPLITTING.md, "Decision report"): which planner built
+        // this plan, the hot budget it was built at, why a PGO-planned trampoline was not used,
+        // and the hot footprint of the profiled function.
+        String planner = "";
+        int rungBudget = -1;
+        String fallbackReason;
+        int hotFootprint = -1;
 
         private Plan(
                 int totalSize,
@@ -255,26 +262,35 @@ final class MethodSplitter {
                     splitter.planDirectWithProfile(
                             branches, cfg, funcProfile, Math.min(limit, MAX_SAFE_CHUNK_BYTES));
             if (starts != null) {
-                return new Plan(
-                        cfg.totalBytes,
-                        false,
-                        starts,
-                        null,
-                        null,
-                        null,
-                        cfg,
-                        null,
-                        options,
-                        funcProfile,
-                        false);
+                var direct =
+                        new Plan(
+                                cfg.totalBytes,
+                                false,
+                                starts,
+                                null,
+                                null,
+                                null,
+                                cfg,
+                                null,
+                                options,
+                                funcProfile,
+                                false);
+                return describe(direct, "direct", cfg, funcProfile, instructions.size(), null);
             }
         }
 
         if (frameCtx == null) {
             return overHugeLimit
-                    ? splitter.planTrampoline(cfg.totalBytes, branches, null, null)
+                    ? describe(
+                            splitter.planTrampoline(cfg.totalBytes, branches, null, null),
+                            "structural-trampoline",
+                            cfg,
+                            funcProfile,
+                            instructions.size(),
+                            null)
                     : null;
         }
+        var why = new StringBuilder();
         Plan pgoPlan =
                 planPgoTrampoline(
                         ctx,
@@ -283,11 +299,78 @@ final class MethodSplitter {
                         funcProfile,
                         options,
                         limit,
-                        coldDmlTrigger && !overHugeLimit);
+                        coldDmlTrigger && !overHugeLimit,
+                        why);
         if (pgoPlan != null) {
-            return pgoPlan;
+            return describe(pgoPlan, "trampoline", cfg, funcProfile, instructions.size(), null);
         }
-        return overHugeLimit ? splitter.planTrampoline(cfg.totalBytes, branches, null, null) : null;
+        return overHugeLimit
+                ? describe(
+                        splitter.planTrampoline(cfg.totalBytes, branches, null, null),
+                        "structural-trampoline",
+                        cfg,
+                        funcProfile,
+                        instructions.size(),
+                        why.length() > 0 ? why.toString() : "no partition on any rung")
+                : null;
+    }
+
+    private static Plan describe(
+            Plan plan,
+            String planner,
+            SplitterCfg cfg,
+            ExecutionProfile.FunctionProfile funcProfile,
+            int instructionCount,
+            String fallbackReason) {
+        if (plan != null) {
+            plan.planner = planner;
+            plan.fallbackReason = fallbackReason;
+            plan.hotFootprint = hotFootprint(cfg, funcProfile, instructionCount, 0.9);
+        }
+        return plan;
+    }
+
+    /**
+     * Bytecode bytes plus C2 inline charge of the fewest blocks that cover {@code share} of the
+     * function's block executions, or -1 without a matching profile. On HotSpot it predicts what
+     * a profile can buy: below ~8 KB the hot path fits one C2 compilation, above ~25 KB blind and
+     * profile-guided layouts were within a few percent (pgo-splitting plan 8.16).
+     */
+    static int hotFootprint(
+            SplitterCfg cfg,
+            ExecutionProfile.FunctionProfile funcProfile,
+            int instructionCount,
+            double share) {
+        if (funcProfile == null) {
+            return -1;
+        }
+        int[] starts = new int[cfg.blocks.length];
+        for (int b = 0; b < starts.length; b++) {
+            starts[b] = cfg.blocks[b].startIdx;
+        }
+        if (!funcProfile.matchesShape(instructionCount, starts)) {
+            return -1;
+        }
+        List<Integer> executed = new ArrayList<>();
+        double total = 0;
+        for (int b = 0; b < cfg.blocks.length; b++) {
+            long count = funcProfile.blockCount(b);
+            if (cfg.blocks[b].reachable && count > 0) {
+                executed.add(b);
+                total += count;
+            }
+        }
+        executed.sort((x, y) -> Long.compare(funcProfile.blockCount(y), funcProfile.blockCount(x)));
+        double covered = 0;
+        int bytes = 0;
+        for (int b : executed) {
+            if (covered >= share * total) {
+                break;
+            }
+            bytes += cfg.blocks[b].bytes + cfg.blocks[b].inlineCharge;
+            covered += funcProfile.blockCount(b);
+        }
+        return bytes;
     }
 
     private static Plan planPgoTrampoline(
@@ -297,7 +380,8 @@ final class MethodSplitter {
             ExecutionProfile.FunctionProfile funcProfile,
             MethodSplittingOptions options,
             int limit,
-            boolean requireResidentColdOnly) {
+            boolean requireResidentColdOnly,
+            StringBuilder why) {
         PgoPartitioner partitioner = new PgoPartitioner(cfg, funcProfile, options);
         int chunkLimit = Math.min(limit, MAX_SAFE_CHUNK_BYTES);
         int coldLimit =
@@ -322,10 +406,12 @@ final class MethodSplitter {
             int coldRung = Math.max(512, (int) ((long) coldLimit * rungBudget / chunkLimit));
             PgoPartitioner.Result res = partitioner.partition(rungBudget, coldRung);
             if (res == null) {
+                note(why, rungBudget, "no partition");
                 continue;
             }
             if (requireResidentColdOnly) {
                 if (!res.residentEligible) {
+                    note(why, rungBudget, "not resident-eligible");
                     continue;
                 }
                 boolean allCold = true;
@@ -336,6 +422,7 @@ final class MethodSplitter {
                     }
                 }
                 if (!allCold) {
+                    note(why, rungBudget, "executed code outside the resident root");
                     continue;
                 }
             }
@@ -353,7 +440,14 @@ final class MethodSplitter {
                 int helperSize = resident ? sizes[numChunks + 1] : 0;
                 int rootCap = resident ? chunkLimit : MAX_SAFE_CHUNK_BYTES;
                 int helperCap = MAX_SAFE_CHUNK_BYTES;
+                String mode = resident ? " resident" : "";
                 if (rootSize > rootCap || helperSize > helperCap) {
+                    note(
+                            why,
+                            rungBudget,
+                            rootSize > rootCap
+                                    ? "root" + mode + " " + rootSize + ">" + rootCap
+                                    : "resident helper " + helperSize + ">" + helperCap);
                     continue;
                 }
                 boolean ok = true;
@@ -361,27 +455,48 @@ final class MethodSplitter {
                 for (int c = startChunk; c < numChunks; c++) {
                     int cap = res.chunks[c].cold ? coldLimit : chunkLimit;
                     if (sizes[c] > cap) {
+                        note(
+                                why,
+                                rungBudget,
+                                (res.chunks[c].cold ? "cold" : "hot")
+                                        + " chunk "
+                                        + c
+                                        + mode
+                                        + " "
+                                        + sizes[c]
+                                        + ">"
+                                        + cap);
                         ok = false;
                         break;
                     }
                 }
                 if (ok) {
-                    return new Plan(
-                            cfg.totalBytes,
-                            true,
-                            null,
-                            null,
-                            null,
-                            null,
-                            cfg,
-                            res,
-                            options,
-                            funcProfile,
-                            resident);
+                    Plan pgo =
+                            new Plan(
+                                    cfg.totalBytes,
+                                    true,
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    cfg,
+                                    res,
+                                    options,
+                                    funcProfile,
+                                    resident);
+                    pgo.rungBudget = rungBudget;
+                    return pgo;
                 }
             }
         }
         return null;
+    }
+
+    private static void note(StringBuilder why, int rungBudget, String what) {
+        if (why != null) {
+            why.append(why.length() == 0 ? "" : "; ").append("rung ").append(rungBudget);
+            why.append(": ").append(what);
+        }
     }
 
     /** Auto-splits an instrumented function whose counter-instrumented bytecode exceeds the limit. */

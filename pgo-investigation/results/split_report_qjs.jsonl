@@ -1,0 +1,11 @@
+{"func":14,"bytes":19634,"planner":"trampoline","profiled":true,"chunks":19,"hot_chunks":18,"resident":true,"rung":7936,"hot_footprint":84728,"fallback":null}
+{"func":45,"bytes":55732,"planner":"trampoline","profiled":true,"chunks":99,"hot_chunks":93,"resident":true,"rung":7936,"hot_footprint":29679,"fallback":null}
+{"func":51,"bytes":22179,"planner":"trampoline","profiled":true,"chunks":24,"hot_chunks":21,"resident":false,"rung":7936,"hot_footprint":13629,"fallback":null}
+{"func":103,"bytes":8835,"planner":"trampoline","profiled":true,"chunks":3,"hot_chunks":1,"resident":true,"rung":7936,"hot_footprint":0,"fallback":null}
+{"func":297,"bytes":37180,"planner":"trampoline","profiled":true,"chunks":68,"hot_chunks":65,"resident":true,"rung":7936,"hot_footprint":84227,"fallback":null}
+{"func":469,"bytes":8958,"planner":"trampoline","profiled":true,"chunks":10,"hot_chunks":9,"resident":false,"rung":7936,"hot_footprint":17260,"fallback":null}
+{"func":473,"bytes":13678,"planner":"trampoline","profiled":true,"chunks":15,"hot_chunks":14,"resident":false,"rung":7936,"hot_footprint":7617,"fallback":null}
+{"func":494,"bytes":10449,"planner":"trampoline","profiled":true,"chunks":7,"hot_chunks":5,"resident":true,"rung":7936,"hot_footprint":20596,"fallback":null}
+{"func":503,"bytes":13622,"planner":"trampoline","profiled":true,"chunks":21,"hot_chunks":19,"resident":false,"rung":7936,"hot_footprint":13424,"fallback":null}
+{"func":745,"bytes":8605,"planner":"trampoline","profiled":true,"chunks":3,"hot_chunks":1,"resident":true,"rung":7936,"hot_footprint":0,"fallback":null}
+{"func":904,"bytes":10643,"planner":"trampoline","profiled":true,"chunks":3,"hot_chunks":1,"resident":true,"rung":7936,"hot_footprint":4179,"fallback":null}

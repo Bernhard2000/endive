@@ -1,0 +1,66 @@
+<h3 id="s8-19">8.19 Splitting techniques neither splitter uses yet (possibilities, 2026-11-27)</h3>
+<p>A survey of techniques from compilers, JIT VMs and interpreter construction that neither the Endive port nor the Binaryen splitter uses. The Binaryen ledger already closed several of them on its own terms: path specialisation (L4), DP cut planning, inline-enabling micro-splitting, raised JVM inliner envelopes and layout (<code>FEATURE_STATUS_AND_ROADMAP.md</code> &sect;5.4). They are listed here only where the Endive side changes the premise.
+None is implemented. The expected value is judged against what &sect;8 measured on HotSpot:</p>
+<ul>
+  <li>a crossing into a single-entry chunk costs only ~1.3&nbsp;ns;</li>
+  <li>C2&rsquo;s 8&nbsp;KB inline budget, and the memory accessors that eat it, are the binding constraint;</li>
+  <li>for interpreter-style guests the hot code is 4&ndash;10&times; one C2 method;</li>
+  <li>code above 8&nbsp;KB is never JIT-compiled.</li>
+</ul>
+<table>
+  <thead><tr><th>Technique</th><th>Idea and what it targets</th><th>Evidence so far / expected value</th><th>Effort</th><th>Assessment</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Handler-granular hot chunks</strong> (&ldquo;call threading&rdquo; of interpreter loops)</td>
+        <td>Give each hot opcode handler (or small group) its own method behind a <code>tableswitch</code>&nbsp;&rarr;&nbsp;<code>invokestatic</code> dispatcher. Each handler gets its own 8&nbsp;KB C2 budget, so its memory accessors are inlined.
+            This attacks &sect;8.16&rsquo;s &ldquo;hot code is 4&ndash;10&times; one C2 method&rdquo; head-on, instead of packing many handlers into a multi-entry chunk. There, C2&rsquo;s <code>MinInlineFrequencyRatio</code> refuses inlining at sites below 1% of the chunk&rsquo;s invocations.</td>
+        <td>Proxy tried (smaller hot chunks through a lower <code>inlineLimit</code>, one fork each, 10&nbsp;s): QuickJS Sieve 39.72 / 41.69 / 39.13&nbsp;ms at 7000 / 4000 / 2500 (noise, &plusmn;5% between forks).
+            Lua Bounce 8.88 / 9.15 / 9.55&nbsp;ms, so smaller multi-entry chunks get worse (<code>results/handler_granularity.txt</code>). The proxy keeps multi-entry chunks, though. The real test needs single-entry handler methods, which the partitioner cannot express today.</td>
+        <td>medium (partitioner objective: one entry per hot chunk, budget per handler)</td>
+        <td><span class="badge plan">possible; proxy negative</span></td></tr>
+    <tr><td><strong>Cold code as deoptimisation stubs</strong> (uncommon traps into Endive&rsquo;s interpreter)</td>
+        <td>Like HotSpot&rsquo;s uncommon traps: an observed-cold block becomes a stub that hands the frame (locals, operand stack, PC) to <code>InterpreterMachine</code> at that instruction. Cold code never becomes JVM bytecode.
+            This removes cold chunks, their size and compile time, and the ASM &gt;&nbsp;32&nbsp;KB risk entirely.</td>
+        <td>Under profile mismatch it is worse than today&rsquo;s cold chunks: Endive&rsquo;s interpreter is ~100&times; slower than JIT code (&sect;2), so it needs a re-split trigger (see the next row). Endive&rsquo;s interpreter enters only at function entry; mid-function entry is new work. The gain is compile time and module size, not steady state.</td>
+        <td>high</td>
+        <td><span class="badge plan">possible</span> only together with online re-splitting</td></tr>
+    <tr><td><strong>Online (tiered) re-splitting</strong></td>
+        <td>Endive compiles at run time, so it can start with the profile-free split plus the cheap <code>long[]</code> counters. After N invocations it re-plans the hot over-limit functions with the measured profile and swaps them in behind an indirection, as tiered JITs do.
+            This removes the offline profile and the profile-mismatch cliff (&sect;8.8) altogether.</td>
+        <td>The profile is worth 1.0&ndash;1.21&times; on HotSpot (&sect;8.9/&sect;8.15) and most of the gain is profile-free. Online re-splitting would reach i8080&rsquo;s 1.21&times; without a training run. It costs counter overhead until the swap and one more compile. It needs a call indirection Endive does not have, a per-function class or <code>MutableCallSite</code>.</td>
+        <td>high</td>
+        <td><span class="badge plan">possible</span> best fit for the thesis&rsquo; &ldquo;no training input&rdquo; scenario</td></tr>
+    <tr><td><strong>SESE cold-region outlining inside Endive</strong> (Binaryen&rsquo;s base mechanism, not ported)</td>
+        <td>Move single-entry/single-exit cold regions into static helper methods (live-ins as arguments, a route code as the result) and keep the hot path in the original method. There is no driver loop, no frame and no PC dispatch.
+            The Endive port only has linear-window direct splits and the trampoline.</td>
+        <td>It fits functions with a small hot footprint and a large cold mass (i8080 3.8&nbsp;KB, SQLite func&nbsp;1120 4.5&nbsp;KB, &sect;8.16): the hot path could run with no crossing at all. Those already gain 1.7&ndash;2.4&times; with the resident trampoline, so the extra headroom is the ~1.3&nbsp;ns crossings and the driver. Probably small.</td>
+        <td>medium</td>
+        <td><span class="badge plan">possible</span> measure crossings on i8080 first</td></tr>
+    <tr><td><strong>Tail duplication / superblocks beyond the hub</strong></td>
+        <td>Hub threading replicates only the dispatch hub. Generalised tail duplication would copy small join blocks into every hot predecessor&rsquo;s chunk, so hot traces become single-entry superblocks with side exits.</td>
+        <td>Binaryen&rsquo;s L4 gate failed on path concentration and side-exit width, but Endive has exact edge counts and cheaper crossings. &sect;8.7 says fewer crossings do not pay on HotSpot unless they also shrink multi-entry chunks. Low.</td>
+        <td>medium</td>
+        <td><span class="badge drop">low priority</span></td></tr>
+    <tr><td><strong>OSR- and loop-aware chunk entries</strong></td>
+        <td>Hot loops in single-entry functions run in OSR code, and hot chunks were recompiled 2&ndash;7&times; (&sect;8.5). The partitioner could constrain every hot natural loop to lie wholly inside one chunk with its header as the chunk&rsquo;s first entry.
+            It could also peel the first iteration into the caller, so each chunk is entered at the top and compiled normally instead of through OSR.</td>
+        <td>Affects warm-up more than steady state. The resident mode for hot loops that do not contain block&nbsp;0 (P8.4) is the related open item. Unmeasured.</td>
+        <td>small&ndash;medium</td>
+        <td><span class="badge plan">possible</span> warm-up metric needed</td></tr>
+    <tr><td><strong>Splitter-emitted JIT directives</strong></td>
+        <td>The splitter knows which methods are hot chunks, cold chunks and memory helpers. Today only HotSpot flags tune this. Endive could emit a <code>CompileCommand</code> file (or <code>-XX:CompileCommandFile</code> fragment) with <code>dontinline</code> for calls into cold chunks and <code>inline</code> for accessors in hot chunks.</td>
+        <td>&sect;8.5: forcing accessor inlining gave x_rec 1,246&nbsp;ms against ~1,264 without it, and the fixed layout already gets the inlining. Raising the inliner envelope hurt (i8080 +36%, SQLite +25%, &sect;8.17). Binaryen closed this as &ldquo;raised inliner envelopes&rdquo;. Low.</td>
+        <td>small</td>
+        <td><span class="badge drop">low priority</span></td></tr>
+    <tr><td><strong>Global capacity-constrained partitioning</strong> (multilevel / ILP)</td>
+        <td>Replace greedy growth + 4-pass refinement with a k-way graph partition under per-chunk C2 demand. It would minimise crossings weighted by chunk entry count (the 1.3 vs 10&nbsp;ns difference).</td>
+        <td>Binaryen closed DP cut planning unless an alternative cut gives &ge;&nbsp;10% fewer crossings. On HotSpot crossings are cheap and the demand constraint dominates (&sect;8.7). Low, except as an optimality bound for the greedy result.</td>
+        <td>medium&ndash;high</td>
+        <td><span class="badge drop">low priority</span> useful as a bound only</td></tr>
+    <tr><td><strong>Budget-aware memory-access lowering in hot chunks</strong></td>
+        <td>A splitting-adjacent code-generation change: inside a hot chunk, load the memory base once into a local and emit bounds-check-combined accesses directly (or call one accessor per basic block). Each access then charges far less than 223&ndash;359&nbsp;B of DML, and more code fits per chunk.</td>
+        <td>The largest remaining lever (&sect;8.16: 25&ndash;30% of samples are accessors; <code>ByteArrayMemory</code> 1.42&ndash;1.75&times;). It overlaps P8.2. It changes the runtime contract (memory growth, bounds checks).</td>
+        <td>high</td>
+        <td><span class="badge plan">possible</span> via P8.2</td></tr>
+  </tbody>
+</table>
+<p><strong>Ranking:</strong> handler-granular chunks and budget-aware memory lowering target the constraint &sect;8 found binding (C2&rsquo;s per-method inline budget). Online re-splitting targets the profile-mismatch and training-input problem. The rest address crossings or warm-up, which matter less on HotSpot.</p>

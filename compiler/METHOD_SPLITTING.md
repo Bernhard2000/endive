@@ -211,7 +211,19 @@ Endive also supports profile-guided partitioning and pure-Endive execution profi
    - `coldExitSharing = true`: exits taken in at most 0.1% of the chunk's hottest block count
      share the union store-back tail, so a dispatch hub with hundreds of rarely taken targets
      stays cheap enough to remain in the hot chunk.
-3. **Tooling:** Both `build-time-compiler` (`GeneratorMain` 9th `[profileFile]` argument) and the
+3. **Decision report:** every split function's `Info:` line names the planner that built
+   the plan (`direct`, `trampoline` for the frame-based PGO trampoline, with or without a
+   profile, or `structural-trampoline`, the profile-free splitter it falls back to) and, with a
+   matching profile, its *hot footprint*. The hot footprint is the bytecode plus flat C2 inline
+   charge of the fewest blocks covering 90% of block executions. Below ~8 KB the hot path fits
+   one C2 compilation, which is where a profile pays most; above ~25 KB blind and profiled
+   layouts measured within a few percent. When the PGO trampoline is tried and fails, the line
+   also gives each rung's reason (for example `rung 7936: cold chunk 5 8028>7936`). Setting
+   `-Dendive.methodSplitReport=<file>` appends one JSON line per split function: `func`, `name`,
+   `bytes`, `planner`, `profiled`, `chunks`, `hot_chunks`, `resident`, `rung` (the hot budget
+   the PGO plan was built at, -1 otherwise), `hot_footprint` (-1 without a matching profile) and
+   `fallback`.
+4. **Tooling:** Both `build-time-compiler` (`GeneratorMain` 9th `[profileFile]` argument) and the
    experimental CLI (`--aot`, `--method-splitting`, `--profile-out <path>`, `--profile-in <path>`)
    expose profile collection and PGO AOT compilation. See
    [pgo-splitting-plan.html](../pgo-splitting-plan.html) for design notes, static bytecode censuses,
