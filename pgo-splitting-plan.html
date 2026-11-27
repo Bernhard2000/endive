@@ -94,7 +94,7 @@ footer { margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--rule
 <header>
   <h1>Endive PGO Method Splitting &amp; Pure-Endive Profiling</h1>
   <p class="sub">Living implementation plan, architectural mapping, findings, and limitations for porting PGO splitting from <code>gitlab/experimental</code> into upstream Endive&rsquo;s <code>MethodSplitter</code>.</p>
-  <p class="meta">Upstream base: <code>8007f554</code> (<code>bytecodealliance/endive</code> <code>main</code>) &middot; Working branch: <code>pgo-splitting</code> &middot; Java 11 target &middot; Status: Complete (Phases 1&ndash;6 &amp; local benchmarks done) &middot; Deep-dive &amp; corrected steady-state benchmarks: <a href="#s8">&sect;8</a> (2026-11-26) &middot; P0/P1 fixes applied: <a href="#s8-15">&sect;8.15</a> (2026-11-27)</p>
+  <p class="meta">Upstream base: <code>8007f554</code> (<code>bytecodealliance/endive</code> <code>main</code>) &middot; Working branch: <code>pgo-splitting</code> &middot; Java 11 target &middot; Status: Phases 1&ndash;7 done; P8 planned (<a href="#s3">&sect;3</a>) &middot; Deep-dive &amp; corrected steady-state benchmarks: <a href="#s8">&sect;8</a> (2026-11-26) &middot; P0/P1 fixes applied: <a href="#s8-15">&sect;8.15</a> (2026-11-27)</p>
 </header>
 
 <div class="cards">
@@ -288,7 +288,7 @@ footer { margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--rule
     <tr>
       <td><strong>P4.2</strong></td>
       <td><code>PgoPartitioner.java</code></td>
-      <td>Hot-seeded frontier growth, cold-piece packing (48 KB), 4-pass refinement, liveness-pruned sync, exit-specific stores, per-entry load chain, C2 <code>inlineLimit</code>, optional TR2b hub threading, multi-rung verification.</td>
+      <td>Hot-seeded frontier growth, cold-piece packing (48 KB; 8 KB since P7.2), 4-pass refinement, liveness-pruned sync, exit-specific stores, per-entry load chain, C2 <code>inlineLimit</code>, optional TR2b hub threading, multi-rung verification.</td>
       <td><span class="badge done">Done</span></td>
     </tr>
     <tr>
@@ -320,6 +320,54 @@ footer { margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--rule
       <td>Verification &amp; docs</td>
       <td>Updated <code>compiler/METHOD_SPLITTING.md</code>, finalized <code>pgo-splitting-plan.html</code>, verified full test suite &amp; clean <code>pgo-splitting</code> git state.</td>
       <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P7.1</strong></td>
+      <td>Deep-dive investigation (<a href="#s8">&sect;8</a>)</td>
+      <td>Steady-state re-measurement against upstream <code>8007f554</code>, HotSpot C1/C2 analysis (<code>DesiredMethodLimit</code>, <code>HugeMethodLimit</code>, C1 bailouts), hub isolation, cold-chunk JIT cliff, ASM <code>goto_w</code> crash; harness and data in <code>pgo-investigation/</code>.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P7.2</strong></td>
+      <td><code>MethodSplittingOptions</code>, <code>MethodSplitter</code>, <code>PgoPartitioner</code>, <code>PgoSplitterEmitter</code> (<a href="#s8-15">&sect;8.15</a>)</td>
+      <td>New defaults: <code>coldChunkLimit=8000</code>, 32,000&nbsp;B hard cap per method, <code>inlineLimit=7000</code>, hub threading on, new <code>coldExitSharing</code>; compile-time fixes (SQLite 9.6&nbsp;&rarr;&nbsp;2.9&nbsp;s). Width-/executed-only inline charges tried and reverted (i8080 &minus;9%).</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P7.3</strong></td>
+      <td><code>MethodSplitter.planPgoTrampoline</code> (<a href="#s8-16">&sect;8.16</a>)</td>
+      <td>Cold packing budget scales with the rung, so a cold chunk a few bytes over the limit no longer makes every rung fail and the function silently fall back to the structural splitter (SQLite func&nbsp;77, QuickJS func&nbsp;297). SQLite 1.04&times;&nbsp;&rarr;&nbsp;1.09&times; vs upstream.</td>
+      <td><span class="badge done">Done</span></td>
+    </tr>
+    <tr>
+      <td><strong>P8.1</strong></td>
+      <td>Planner decision report &mdash; <code>MethodSplitter.plan / planPgoTrampoline</code>, <code>Compiler.planMethodSplits</code></td>
+      <td>Port the idea of Binaryen&rsquo;s <code>SplitReporter</code>/<code>SplitStrategyRecord</code> (<a href="#s8-17">&sect;8.17</a>): record per function which planner produced the plan (PGO trampoline, PGO direct, structural fallback), the rung and resident mode, chunk / hot-chunk counts and sizes, and for a fallback the reason each rung failed (partition null, root/helper over cap, chunk&nbsp;<em>c</em> over its cap with estimate vs emitted size). Expose it through the existing <code>Info:</code> line (&ldquo;PGO&rdquo; vs &ldquo;structural fallback&rdquo;) and an opt-in JSON report; add a test that fails on an unexpected fallback. Cheap; would have caught P7.3 immediately.</td>
+      <td><span class="badge plan">Planned</span></td>
+    </tr>
+    <tr>
+      <td><strong>P8.2</strong></td>
+      <td>Memory-access cost &mdash; <code>runtime</code> (<code>ByteBufferMemory</code>, <code>ByteArrayMemory</code>), memory emitters</td>
+      <td>The largest remaining lever (<a href="#s8-16">&sect;8.16</a>): 25&ndash;30% of samples are inlined bounds-checked accessors; <code>ByteArrayMemory</code> gives SQLite 1.58&times;, QuickJS 1.42&times;, i8080 1.75&times;. Options: a <code>byte[]</code>-backed default or selection guidance, slimmer accessor inline trees (each int access costs 223&ndash;359&nbsp;B of C2&rsquo;s budget), bounds-check elimination. Needs its own correctness and memory-growth evaluation; outside the splitter.</td>
+      <td><span class="badge plan">Planned</span></td>
+    </tr>
+    <tr>
+      <td><strong>P8.3</strong></td>
+      <td>Indirect-call promotion &mdash; <code>ProfileCollector</code>/<code>ProfileInstrumenter</code>, <code>call_indirect</code> emission</td>
+      <td>Conditional port of Binaryen&rsquo;s SS6 pair: per-site target counters, then guarded direct <code>invokestatic</code> for dominant targets with the bridge as fallback (only for immutable, non-shared tables). C2 inlines almost no bridges (QJS 3/128, SQLite 8/142 sites). Measured in Binaryen: CPython 1.19&times;, neutral on SQLite/Lua/QuickJS &mdash; worth doing only if CPython-like guests matter; Binaryen&rsquo;s pass can be run before Endive meanwhile.</td>
+      <td><span class="badge plan">Conditional</span></td>
+    </tr>
+    <tr>
+      <td><strong>P8.4</strong></td>
+      <td>Remaining partitioner items &mdash; <code>PgoPartitioner</code>, <code>PgoSplitterEmitter</code></td>
+      <td>From <a href="#s8-10">&sect;8.10</a>/<a href="#s8-11">&sect;8.11</a>: hub-aware knapsack seeding; hot chunks &le;&nbsp;~6&nbsp;KB for C1 warm-up; resident mode when the hot loop does not contain block&nbsp;0; correct <code>predictedCrossings</code> under hub threading; apply the inline cap to lukewarm pieces. Expected gains are small for interpreter-style guests (hot footprint 4&ndash;10&times; C2&rsquo;s budget, <a href="#s8-16">&sect;8.16</a>); measure each with the &sect;8 harness before adopting.</td>
+      <td><span class="badge plan">Planned</span></td>
+    </tr>
+    <tr>
+      <td><strong>&mdash;</strong></td>
+      <td>Evaluated and rejected (<a href="#s8-17">&sect;8.17</a>)</td>
+      <td>Tuple frame / resident pieces (driver self-time 1.3&ndash;2.6%), splitting below the 8&nbsp;KB trigger (SQLite &minus;2.5%, QuickJS +3&ndash;9%), PGO hot inlining (more C2 inlining: i8080 up to +36%, SQLite +25%), indirect-call isolation (not applicable), layout/reordering passes (no effect on the JVM).</td>
+      <td><span class="badge drop">Rejected</span></td>
     </tr>
   </tbody>
 </table>
@@ -692,7 +740,8 @@ java -cp ... run.endive.cli.Cli --aot --method-splitting --profile-in /tmp/lua.p
   <strong>~21%</strong> on the i8080 emulator. Two real <span class="badge warn">bugs</span> were found: packed cold chunks &gt;&nbsp;8&nbsp;KB are never JIT-compiled
   (under profile mismatch PGO became <strong>53% slower</strong> than blind) and cold chunks &gt;&nbsp;32&nbsp;KB can crash ASM (module compile failure).</p>
   <p><strong>Update 2026-11-27:</strong> the P0/P1 fixes of &sect;8.10 are now applied on the branch and are the new defaults; re-measured in <a href="#s8-15">&sect;8.15</a>.
-  Why QuickJS and SQLite gain little over blind (and a planner-fallback bug found on the way): <a href="#s8-16">&sect;8.16</a>.</p>
+  Why QuickJS and SQLite gain little over blind (and a planner-fallback bug found on the way): <a href="#s8-16">&sect;8.16</a>.
+  What else could be ported from the Binaryen splitter: <a href="#s8-17">&sect;8.17</a>.</p>
 </div>
 
 <div class="cards">
@@ -1419,6 +1468,49 @@ below that are noise. On QuickJS, PGO and no-profile are equal; on SQLite the pr
       ~8&nbsp;KB, expect large gains; above ~25&nbsp;KB, expect blind &asymp; PGO.</li>
   <li>The planner fell back silently. A debug log or counter of PGO&rarr;structural fallbacks would have caught the cold-rung bug immediately.</li>
 </ul>
+
+
+<h3 id="s8-17">8.17 What else could be ported from the Binaryen splitter? (2026-11-27)</h3>
+<p>The Binaryen side (<code>gitlab/experimental/binaryen/src/passes/</code>, ~70 split-related files, newest commit <code>f4308d41</code>) was checked feature by feature against the Endive port.
+Most of what matters for HotSpot is already ported (partitioner, cold packing, hub threading, exit-specific stores, per-entry loads, packed PCs, sparse switches, C2 inline budget). Each remaining
+Binaryen-only feature was checked against an Endive measurement, not taken on trust.</p>
+<table>
+  <thead><tr><th>Binaryen feature</th><th>Evidence on Endive / HotSpot</th><th>Verdict</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Decision reports</strong> (<code>SplitReporter</code>, <code>SplitStrategyRecord</code>, per-function JSON of the chosen strategy, rung and refusals)</td>
+        <td>Endive&rsquo;s PGO planner falls back to the structural splitter without a trace; that hid the &sect;8.16 cold-rung bug on SQLite&rsquo;s hottest function.</td>
+        <td><span class="badge done">worth porting</span> cheap: a per-function report or counter (planner, rung, chunk counts, fallback reason).</td></tr>
+    <tr><td><strong>Indirect-call promotion</strong> (<code>--instrument-indirect-targets</code> + <code>--pgo-indirect-call-promotion</code>)</td>
+        <td>C2 refuses almost every <code>call_indirect</code> bridge (QJS 125 of 128 sites, SQLite 134 of 142), so the target is never inlined. Binaryen measured <strong>1.19&times; on CPython</strong>,
+            neutral on SQLite/Lua/QuickJS (<code>KEY_RESULTS_2026-10-29</code>). Bridges carry &le;&nbsp;2% of samples in our set; i8080 shows no bridge time with Endive&rsquo;s own splitter (the census&rsquo; 11% was a different pipeline).</td>
+        <td><span class="badge plan">conditional</span> only for CPython-like guests; needs indirect-target counters in <code>ProfileCollector</code> plus guarded direct calls in the emitter. Running Binaryen&rsquo;s pass before Endive already gives it.</td></tr>
+    <tr><td><strong>Tuple frame / resident pieces</strong> (PX11, PX15b: slots as parameters/results, small pieces inside the driver)</td>
+        <td>Driver self-time is only 1.3% (SQLite), 2.1% (QJS), 2.6% (Lua) of the run. Binaryen validated these statically only (26&ndash;33% fewer piece calls, nothing timed). The JVM has no multi-value returns.</td>
+        <td><span class="badge drop">not worth it</span> &le;&nbsp;a few % at best.</td></tr>
+    <tr><td><strong>Residual / loops / JIT-mandatory selection</strong> (split hot functions under the hard limit; the 2.5&ndash;11&times; of C-250/C-255..257)</td>
+        <td>Those wins come from clearing functions that stayed over 8&nbsp;KB (interpreted) in the Binaryen pipeline; Endive&rsquo;s splitter always clears the limit. Splitting below it on Endive: SQLite &minus;2.5%, QuickJS +3&ndash;9%, <code>coldDmlSplitting</code> no effect (&sect;8.16).</td>
+        <td><span class="badge drop">not as default</span></td></tr>
+    <tr><td><strong>PGO hot inlining</strong> (<code>--pgo-hot-inline</code>)</td>
+        <td>C2 inlines only 5% (QJS) / 3.6% (SQLite) of Wasm&rarr;Wasm call sites; i8080&rsquo;s 95-byte memory helper func_15 (28% of the run) is refused as &ldquo;already compiled into a big method&rdquo;.
+            Removing those refusals with JVM flags makes things worse: <code>InlineSmallCode=10000</code> i8080 1,251&rarr;1,333&nbsp;ms, SQLite/QJS/Lua unchanged; adding <code>MaxInlineSize=100</code> i8080 1,706, SQLite 668 (+25%).
+            More inlining spends C2&rsquo;s 8&nbsp;KB budget that the memory helpers need (<code>results/inline_flags.txt</code>).</td>
+        <td><span class="badge drop">not worth it</span> on HotSpot.</td></tr>
+    <tr><td><strong>Indirect-call isolation</strong> (keep helper signatures out of <code>call_indirect</code> bridges)</td>
+        <td>Endive&rsquo;s splitter emits JVM methods, not Wasm functions, so bridges do not grow; the largest bridge in our set is 1,514&nbsp;B (SQLite, 117 cases).</td>
+        <td><span class="badge drop">not applicable</span></td></tr>
+    <tr><td>br_table pyramid grouping, cold-helper coalescing, outlining, route dispatch</td>
+        <td>Covered by block-level partitioning, cold packing and sparse-switch lowering, which operate on the whole CFG rather than on Wasm regions.</td>
+        <td><span class="badge drop">already covered</span></td></tr>
+    <tr><td>Branch layout, function reordering, loop-entry / measured-entry crossing models</td>
+        <td>C2 does its own profile-driven block layout; Endive already uses exact block and edge counts.</td>
+        <td><span class="badge drop">no effect on the JVM</span></td></tr>
+    <tr><td>Glue reductions of <code>f4308d41</code> (packed PCs, 1-entry PC elision, 2-entry specialisation, shared exit epilogue, exit-specific stores)</td>
+        <td>Present in <code>PgoSplitterEmitter</code> (packed PCs, entry-switch pricing 0/7/16+4n&nbsp;B, union store tail).</td>
+        <td><span class="badge drop">already ported</span></td></tr>
+  </tbody>
+</table>
+<p><strong>Bottom line:</strong> the only cheap, clearly worthwhile item is decision reporting. Indirect-call promotion is the only performance feature with a measured win, and only for CPython-like guests.
+For our workloads the remaining headroom is in memory access (<code>ByteArrayMemory</code> 1.4&ndash;1.6&times;, &sect;8.16) and in the C2 inline budget the memory helpers consume, not in anything the Binaryen splitter does differently.</p>
 
 <!-- S8-END -->
 
