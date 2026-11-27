@@ -34,6 +34,7 @@ public final class MethodSplittingOptions {
     private final boolean dispatchHubThreading;
     private final boolean coldDmlSplitting;
     private final boolean coldExitSharing;
+    private final boolean handlerGranularHotChunks;
     private final ExecutionProfile executionProfile;
 
     private MethodSplittingOptions(
@@ -51,6 +52,7 @@ public final class MethodSplittingOptions {
             boolean dispatchHubThreading,
             boolean coldDmlSplitting,
             boolean coldExitSharing,
+            boolean handlerGranularHotChunks,
             ExecutionProfile executionProfile) {
         this.enabled = enabled;
         this.hugeMethodLimit = hugeMethodLimit;
@@ -66,6 +68,7 @@ public final class MethodSplittingOptions {
         this.dispatchHubThreading = dispatchHubThreading;
         this.coldDmlSplitting = coldDmlSplitting;
         this.coldExitSharing = coldExitSharing;
+        this.handlerGranularHotChunks = handlerGranularHotChunks;
         this.executionProfile = executionProfile;
     }
 
@@ -142,6 +145,14 @@ public final class MethodSplittingOptions {
         return coldExitSharing;
     }
 
+    /**
+     * Whether hot dominated targets of a multi-target dispatch switch are extracted into dedicated
+     * single-entry chunks so each handler keeps its own C2 inline budget.
+     */
+    public boolean handlerGranularHotChunks() {
+        return handlerGranularHotChunks;
+    }
+
     public ExecutionProfile executionProfile() {
         return executionProfile;
     }
@@ -162,6 +173,7 @@ public final class MethodSplittingOptions {
                 .withDispatchHubThreading(dispatchHubThreading)
                 .withColdDmlSplitting(coldDmlSplitting)
                 .withColdExitSharing(coldExitSharing)
+                .withHandlerGranularHotChunks(handlerGranularHotChunks)
                 .withExecutionProfile(executionProfile);
     }
 
@@ -189,6 +201,7 @@ public final class MethodSplittingOptions {
                 + (dispatchHubThreading ? 1 : 0)
                 + (coldDmlSplitting ? 1 : 0)
                 + (coldExitSharing ? 1 : 0)
+                + (handlerGranularHotChunks ? 1 : 0)
                 + "-"
                 + (executionProfile != null ? executionProfile.fingerprint() : "noprofile");
     }
@@ -216,6 +229,7 @@ public final class MethodSplittingOptions {
                 && dispatchHubThreading == other.dispatchHubThreading
                 && coldDmlSplitting == other.coldDmlSplitting
                 && coldExitSharing == other.coldExitSharing
+                && handlerGranularHotChunks == other.handlerGranularHotChunks
                 && Objects.equals(
                         executionProfile != null ? executionProfile.fingerprint() : null,
                         other.executionProfile != null
@@ -240,6 +254,7 @@ public final class MethodSplittingOptions {
                 dispatchHubThreading,
                 coldDmlSplitting,
                 coldExitSharing,
+                handlerGranularHotChunks,
                 executionProfile != null ? executionProfile.fingerprint() : null);
     }
 
@@ -258,6 +273,7 @@ public final class MethodSplittingOptions {
         private boolean dispatchHubThreading = true;
         private boolean coldDmlSplitting;
         private boolean coldExitSharing = true;
+        private boolean handlerGranularHotChunks;
         private ExecutionProfile executionProfile;
 
         private Builder() {}
@@ -370,6 +386,12 @@ public final class MethodSplittingOptions {
             return this;
         }
 
+        /** See {@link MethodSplittingOptions#handlerGranularHotChunks()}. Default false. */
+        public Builder withHandlerGranularHotChunks(boolean handlerGranularHotChunks) {
+            this.handlerGranularHotChunks = handlerGranularHotChunks;
+            return this;
+        }
+
         public Builder withExecutionProfile(ExecutionProfile executionProfile) {
             this.executionProfile = executionProfile;
             return this;
@@ -391,6 +413,7 @@ public final class MethodSplittingOptions {
                     dispatchHubThreading,
                     coldDmlSplitting,
                     coldExitSharing,
+                    handlerGranularHotChunks,
                     executionProfile);
         }
     }

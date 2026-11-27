@@ -211,6 +211,8 @@ Endive also supports profile-guided partitioning and pure-Endive execution profi
    - `coldExitSharing = true`: exits taken in at most 0.1% of the chunk's hottest block count
      share the union store-back tail, so a dispatch hub with hundreds of rarely taken targets
      stays cheap enough to remain in the hot chunk.
+   - `handlerGranularHotChunks` (default `false`): extracts dominated hot targets of a dispatch
+     switch into dedicated single-entry chunks so each handler keeps its own C2 inline budget.
 3. **Decision report:** every split function's `Info:` line names the planner that built
    the plan (`direct`, `trampoline` for the frame-based PGO trampoline, with or without a
    profile, or `structural-trampoline`, the profile-free splitter it falls back to) and, with a

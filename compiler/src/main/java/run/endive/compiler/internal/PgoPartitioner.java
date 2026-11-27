@@ -107,6 +107,10 @@ final class PgoPartitioner {
      */
     static final double COLD_EXIT_FRACTION = 0.001;
 
+    static final int HANDLER_MIN_TARGETS = 8;
+    static final double HANDLER_MIN_FRACTION = 0.005;
+    static final int MAX_DEDICATED_HANDLERS = 48;
+
     private final SplitterCfg cfg;
     private final ExecutionProfile.FunctionProfile profile;
     private final MethodSplittingOptions options;
@@ -283,6 +287,7 @@ final class PgoPartitioner {
 
         List<List<Integer>> chunkSupers = new ArrayList<>();
         List<Boolean> chunkCold = new ArrayList<>();
+        List<Boolean> chunkSingleEntry = new ArrayList<>();
 
         // 1. Seed Chunk 0 with hottest loop header super-node (or super-node of block 0).
         int seed = blockToSuper[0];
@@ -318,7 +323,22 @@ final class PgoPartitioner {
         List<Integer> initialSeeds = buildHotSeeds(seed, hotBudget, coldBudget);
         chunkSupers.add(growSuper(nextId, initialSeeds, assign, hotBudget, coldBudget, false));
         chunkCold.add(false);
+        chunkSingleEntry.add(false);
         nextId++;
+
+        // 1b. Optional handler-granular hot chunks: extract dominated hot dispatch targets as
+        // dedicated single-entry chunks so each handler keeps its own C2 inline budget.
+        if (options.handlerGranularHotChunks()) {
+            nextId =
+                    extractSingleEntryHandlers(
+                            nextId,
+                            assign,
+                            chunkSupers,
+                            chunkCold,
+                            chunkSingleEntry,
+                            hotBudget,
+                            coldBudget);
+        }
 
         // 2. Heavy-flow cluster seeding for remaining super-nodes with incident positive flow.
         while (true) {
@@ -344,6 +364,7 @@ final class PgoPartitioner {
             }
             chunkSupers.add(growSuper(nextId, bestStart, assign, hotBudget, coldBudget, false));
             chunkCold.add(false);
+            chunkSingleEntry.add(false);
             nextId++;
         }
 
@@ -363,6 +384,7 @@ final class PgoPartitioner {
                     }
                     chunkSupers.add(new ArrayList<>(pending));
                     chunkCold.add(true);
+                    chunkSingleEntry.add(false);
                     pending.clear();
                     nextId++;
                 }
@@ -374,6 +396,7 @@ final class PgoPartitioner {
                 }
                 chunkSupers.add(pending);
                 chunkCold.add(true);
+                chunkSingleEntry.add(false);
                 nextId++;
             }
         }
@@ -393,6 +416,7 @@ final class PgoPartitioner {
                 }
                 chunkSupers.add(new ArrayList<>(pending));
                 chunkCold.add(false);
+                chunkSingleEntry.add(false);
                 pending.clear();
                 nextId++;
             }
@@ -404,6 +428,7 @@ final class PgoPartitioner {
             }
             chunkSupers.add(pending);
             chunkCold.add(false);
+            chunkSingleEntry.add(false);
             nextId++;
         }
 
@@ -412,7 +437,10 @@ final class PgoPartitioner {
             boolean moved = false;
             for (int g : superRpo) {
                 int from = assign[g];
-                if (from < 0 || chunkCold.get(from) || chunkSupers.get(from).size() <= 1) {
+                if (from < 0
+                        || chunkCold.get(from)
+                        || chunkSingleEntry.get(from)
+                        || chunkSupers.get(from).size() <= 1) {
                     continue;
                 }
                 // Keep block 0 in its chunk if it is already in chunk 0? Actually allow moving
@@ -443,8 +471,12 @@ final class PgoPartitioner {
                     a.remove(Integer.valueOf(g));
                     List<Integer> b = new ArrayList<>(chunkSupers.get(to));
                     b.add(g);
+                    ChunkPlan pricedTo = priceSupers(to, b, false);
+                    if (chunkSingleEntry.get(to) && pricedTo.entries.length > 1) {
+                        continue;
+                    }
                     if (fits(priceSupers(from, a, false), hotBudget, coldBudget)
-                            && fits(priceSupers(to, b, false), hotBudget, coldBudget)) {
+                            && fits(pricedTo, hotBudget, coldBudget)) {
                         chunkSupers.set(from, a);
                         chunkSupers.set(to, b);
                         assign[g] = to;
@@ -606,6 +638,147 @@ final class PgoPartitioner {
         return List.of(seed);
     }
 
+    private int extractSingleEntryHandlers(
+            int nextId,
+            int[] assign,
+            List<List<Integer>> chunkSupers,
+            List<Boolean> chunkCold,
+            List<Boolean> chunkSingleEntry,
+            int hotBudget,
+            int coldBudget) {
+        int hub = findDispatchHub();
+        if (hub < 0 || cfg.blocks[hub].switchDistinctTargets < HANDLER_MIN_TARGETS) {
+            return nextId;
+        }
+        int entrySuper = blockToSuper[0];
+        int hubSuper = blockToSuper[hub];
+        Map<Integer, Long> targetScores = new HashMap<>();
+        Map<Integer, Integer> targetBlocks = new HashMap<>();
+        for (int s : cfg.blocks[hub].successors) {
+            if (!cfg.blocks[s].reachable) {
+                continue;
+            }
+            int sg = blockToSuper[s];
+            if (sg < 0 || sg == entrySuper || sg == hubSuper || assign[sg] >= 0) {
+                continue;
+            }
+            if (hasProfile && superObservedCold[sg]) {
+                continue;
+            }
+            long w = edgeWeight(hub, s);
+            targetScores.merge(sg, w, Long::sum);
+            targetBlocks.putIfAbsent(sg, s);
+        }
+        if (targetScores.isEmpty()) {
+            return nextId;
+        }
+        double minWeight =
+                hasProfile && blockCounts[hub] > 0 ? HANDLER_MIN_FRACTION * blockCounts[hub] : 0.0;
+        List<Map.Entry<Integer, Long>> ranked = new ArrayList<>();
+        for (var e : targetScores.entrySet()) {
+            if (hasProfile && (e.getValue() <= 0 || e.getValue() < minWeight)) {
+                continue;
+            }
+            ranked.add(e);
+        }
+        ranked.sort(
+                (a, b) -> {
+                    int cmp = Long.compare(b.getValue(), a.getValue());
+                    return cmp != 0 ? cmp : Integer.compare(a.getKey(), b.getKey());
+                });
+        if (ranked.size() > MAX_DEDICATED_HANDLERS) {
+            ranked = ranked.subList(0, MAX_DEDICATED_HANDLERS);
+        }
+        java.util.Set<Integer> allHubTargetSupers = targetScores.keySet();
+        for (var e : ranked) {
+            int g = e.getKey();
+            if (assign[g] >= 0) {
+                continue;
+            }
+            int entryBlk = targetBlocks.get(g);
+            if (entryBlk == 0) {
+                continue;
+            }
+            BitSet dom = computeDominatedBlocks(entryBlk);
+            BitSet allowed = new BitSet(numSuper);
+            List<Integer> allAllowed = new ArrayList<>();
+            allAllowed.add(g);
+            allowed.set(g);
+            for (int s = 0; s < numSuper; s++) {
+                if (s == g
+                        || assign[s] >= 0
+                        || (hasProfile && superObservedCold[s])
+                        || s == entrySuper
+                        || s == hubSuper
+                        || allHubTargetSupers.contains(s)) {
+                    continue;
+                }
+                boolean allDom = true;
+                for (int b : superBlocks[s]) {
+                    if (!dom.get(b)) {
+                        allDom = false;
+                        break;
+                    }
+                }
+                if (allDom) {
+                    allowed.set(s);
+                    allAllowed.add(s);
+                }
+            }
+            List<Integer> chosen = null;
+            ChunkPlan allPriced = priceSupers(nextId, allAllowed, false);
+            if (allPriced.entries.length == 1 && fits(allPriced, hotBudget, coldBudget)) {
+                for (int s : allAllowed) {
+                    assign[s] = nextId;
+                }
+                chosen = allAllowed;
+            } else {
+                List<Integer> grown =
+                        growSuperFiltered(
+                                nextId, List.of(g), assign, hotBudget, coldBudget, false, allowed);
+                ChunkPlan grownPriced = priceSupers(nextId, grown, false);
+                if (grownPriced.entries.length == 1 && fits(grownPriced, hotBudget, coldBudget)) {
+                    chosen = grown;
+                } else {
+                    for (int s : grown) {
+                        assign[s] = -1;
+                    }
+                }
+            }
+            if (chosen != null) {
+                chunkSupers.add(chosen);
+                chunkCold.add(false);
+                chunkSingleEntry.add(true);
+                nextId++;
+            }
+        }
+        return nextId;
+    }
+
+    private BitSet computeDominatedBlocks(int rootBlk) {
+        int numBlocks = cfg.blocks.length;
+        BitSet visitedWithoutRoot = new BitSet(numBlocks);
+        java.util.ArrayDeque<Integer> q = new java.util.ArrayDeque<>();
+        visitedWithoutRoot.set(0);
+        q.add(0);
+        while (!q.isEmpty()) {
+            int cur = q.poll();
+            for (int s : cfg.blocks[cur].successors) {
+                if (s != rootBlk && cfg.blocks[s].reachable && !visitedWithoutRoot.get(s)) {
+                    visitedWithoutRoot.set(s);
+                    q.add(s);
+                }
+            }
+        }
+        BitSet dom = new BitSet(numBlocks);
+        for (int b = 0; b < numBlocks; b++) {
+            if (cfg.blocks[b].reachable && (b == rootBlk || !visitedWithoutRoot.get(b))) {
+                dom.set(b);
+            }
+        }
+        return dom;
+    }
+
     private List<Integer> growSuper(
             int id, int seed, int[] assign, int hotBudget, int coldBudget, boolean cold) {
         return growSuper(id, List.of(seed), assign, hotBudget, coldBudget, cold);
@@ -618,6 +791,17 @@ final class PgoPartitioner {
             int hotBudget,
             int coldBudget,
             boolean cold) {
+        return growSuperFiltered(id, initialSupers, assign, hotBudget, coldBudget, cold, null);
+    }
+
+    private List<Integer> growSuperFiltered(
+            int id,
+            List<Integer> initialSupers,
+            int[] assign,
+            int hotBudget,
+            int coldBudget,
+            boolean cold,
+            BitSet allowedSupers) {
         List<Integer> list = new ArrayList<>(initialSupers);
         for (int s : initialSupers) {
             assign[s] = id;
@@ -639,7 +823,9 @@ final class PgoPartitioner {
             double bestDensity = -1.0;
             for (var e : frontier.entrySet()) {
                 int cand = e.getKey();
-                if (rejected.get(cand) || (!cold && superObservedCold[cand])) {
+                if (rejected.get(cand)
+                        || (!cold && superObservedCold[cand])
+                        || (allowedSupers != null && !allowedSupers.get(cand))) {
                     continue;
                 }
                 double cost =

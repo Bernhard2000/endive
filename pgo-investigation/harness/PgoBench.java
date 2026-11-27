@@ -189,6 +189,7 @@ public final class PgoBench {
             // Only exists on trees after the 2026-11-27 fixes; resolved lazily, so older trees
             // still link as long as the property is not set.
             if (has("pgo.coldExitSharing")) b.withColdExitSharing(Boolean.getBoolean("pgo.coldExitSharing"));
+            if (has("pgo.handlerGranular")) b.withHandlerGranularHotChunks(Boolean.getBoolean("pgo.handlerGranular"));
             return MachineFactoryCompiler.builder(module).withMethodSplitting(b.build()).compile();
         }
 

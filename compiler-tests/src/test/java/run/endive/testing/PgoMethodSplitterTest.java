@@ -1122,6 +1122,125 @@ public class PgoMethodSplitterTest {
         }
     }
 
+    @Test
+    public void handlerGranularHotChunksProducesSingleEntryHotHandlers() {
+        int arms = 14;
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module (memory 1)\n");
+        sb.append("  (func (export \"run\") (param $pc i32) (param $n i32) (result i32)\n");
+        sb.append("    (local $acc i32)\n");
+        appendUnusedSlotLocals(sb);
+        sb.append("    (loop $L\n");
+        sb.append("      (block $done\n");
+        for (int k = arms - 1; k >= 0; k--) {
+            sb.append("      (block $t").append(k).append("\n");
+        }
+        sb.append("        (br_table");
+        for (int k = 0; k < arms; k++) {
+            sb.append(" $t").append(k);
+        }
+        sb.append(" $done (local.get $pc)))\n");
+        for (int k = 0; k < arms; k++) {
+            // Each arm touches memory so its inline demand exceeds a shared chunk budget, forcing
+            // dedicated handler chunks when handlerGranularHotChunks is enabled.
+            for (int r = 0; r < 10; r++) {
+                sb.append("      (i32.store (i32.const ")
+                        .append((k * 10 + r) * 4)
+                        .append(") (i32.add (local.get $acc) (i32.const ")
+                        .append(r + 1)
+                        .append(")))\n");
+                sb.append("      (local.set $acc (i32.add (local.get $acc) (i32.load (i32.const ")
+                        .append((k * 10 + r) * 4)
+                        .append("))))\n");
+            }
+            if (k < 6) {
+                sb.append(
+                        "      (local.set $pc (select (i32.rem_u (i32.add (local.get $pc)"
+                            + " (i32.const 1)) (i32.const 6)) (i32.const 14) (i32.gt_s (local.get"
+                            + " $n) (i32.const 0))))\n");
+                sb.append("      (local.set $n (i32.sub (local.get $n) (i32.const 1)))\n");
+                sb.append("      (br $L))\n");
+            } else {
+                sb.append("      (return (local.get $acc)))\n");
+            }
+        }
+        sb.append("    )\n");
+        sb.append("    (local.get $acc)))\n");
+
+        WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+        var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+        var profInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withProfileCollector(collector)
+                                        .compile())
+                        .build();
+        profInst.export("run").apply(0, 120);
+
+        var opts =
+                MethodSplittingOptions.builder()
+                        .withEnabled(true)
+                        .withHugeMethodLimit(2500)
+                        .withInlineLimit(2500)
+                        .withHandlerGranularHotChunks(true)
+                        .withExecutionProfile(collector.snapshot())
+                        .build();
+        var compiled =
+                Compiler.builder(module)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .withMethodSplitting(opts)
+                        .build()
+                        .compile();
+        int singleEntryChunks = 0;
+        for (byte[] bytes : compiled.classBytes().values()) {
+            final int[] count = {0};
+            new ClassReader(bytes)
+                    .accept(
+                            new ClassVisitor(Opcodes.ASM9) {
+                                @Override
+                                public MethodVisitor visitMethod(
+                                        int access,
+                                        String name,
+                                        String descriptor,
+                                        String signature,
+                                        String[] exceptions) {
+                                    // Single-entry chunks take 3 args (long[], Memory, Instance),
+                                    // whereas multi-entry chunks append int localEntry.
+                                    if (name.startsWith("chunk")
+                                            && name.endsWith("_func_0")
+                                            && !descriptor.contains("I)")) {
+                                        count[0]++;
+                                    }
+                                    return null;
+                                }
+                            },
+                            ClassReader.SKIP_CODE);
+            singleEntryChunks += count[0];
+        }
+        int totalSingleEntryChunks = singleEntryChunks;
+        assertTrue(
+                totalSingleEntryChunks >= 2,
+                () ->
+                        "Expected multiple single-entry handler chunks, got "
+                                + totalSingleEntryChunks);
+
+        var splitFactory =
+                MachineFactoryCompiler.builder(module)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .withMethodSplitting(opts)
+                        .compile();
+        var interp = Instance.builder(module).build();
+        var actual = Instance.builder(module).withMachineFactory(splitFactory).build();
+        for (int pc = 0; pc < arms; pc++) {
+            assertArrayEquals(
+                    interp.export("run").apply(pc, 12),
+                    actual.export("run").apply(pc, 12),
+                    "pc=" + pc);
+        }
+    }
+
     /**
      * Unused i64 locals push the function past the direct splitter's 255 parameter slots, forcing
      * the frame-based trampoline splitter (the one with exit store-backs and cold packing).
