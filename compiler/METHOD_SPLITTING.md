@@ -196,8 +196,21 @@ Endive also supports profile-guided partitioning and pure-Endive execution profi
    `.withExecutionProfile(profile)` or `.withMethodSplitting(MethodSplittingOptions)` (which also
    enables compacted `long[]` frames, packed PCs `(chunk << bits) | entry`, `void`-return register
    PCs, backward `BitSet` local liveness, exit-specific store-backs, per-entry chained loads, sparse
-   `br_table` lowering to `lookupswitch`, `48 KB` cold-chunk packing, and resident hot Chunk 0 with
+   `br_table` lowering to `lookupswitch`, cold-chunk packing, and resident hot Chunk 0 with
    lazy `long[]` allocation).
+
+   Defaults follow HotSpot's limits (see §8 of
+   [pgo-splitting-plan.html](../pgo-splitting-plan.html)):
+   - `coldChunkLimit = 8000`: cold chunks above `HugeMethodLimit` would never be JIT-compiled,
+     which turns a profile mismatch into a permanent interpreter cliff.
+   - Every PGO-planned method is capped at 32,000 B, because ASM's `goto_w` rewrite can fail
+     above 32 KB.
+   - `inlineLimit = 7000`: a hot chunk plus a flat C2 inline charge (230 B per memory access,
+     100 B per global access) must fit C2's `DesiredMethodLimit` (8000).
+   - `dispatchHubThreading = true`.
+   - `coldExitSharing = true`: exits taken in at most 0.1% of the chunk's hottest block count
+     share the union store-back tail, so a dispatch hub with hundreds of rarely taken targets
+     stays cheap enough to remain in the hot chunk.
 3. **Tooling:** Both `build-time-compiler` (`GeneratorMain` 9th `[profileFile]` argument) and the
    experimental CLI (`--aot`, `--method-splitting`, `--profile-out <path>`, `--profile-in <path>`)
    expose profile collection and PGO AOT compilation. See

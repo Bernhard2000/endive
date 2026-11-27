@@ -1,0 +1,82 @@
+<h3 id="s8-15">8.15 Fixes applied to the branch (2026-11-27) and re-measurement</h3>
+<div class="callout good">
+  <p><strong>Plain version.</strong> The P0/P1 recommendations of &sect;8.10 are now in the branch and are the <em>defaults</em>, so every user of
+  <code>MethodSplittingOptions.builder()</code>, <code>withMethodSplitting(true)</code>, the CLI and the build-time compiler gets them. Run with the fixed
+  defaults, the branch matches the hand-tuned prototype <code>x_rec</code> on every workload and is <strong>1.04&times;&ndash;2.45&times;</strong> faster than upstream blind splitting (i8080 1.92&times;, binjgb 2.45&times;, Lua 1.29&ndash;1.42&times;,
+  QuickJS 1.07&times;, SQLite 1.04&times;). Against the branch <em>before</em> the fixes, i8080 is 2.17&times; faster (2,738 &rarr; 1,264&nbsp;ms) and SQLite compiles in 2.9 instead of 9.6&nbsp;s.
+  One refinement (more &ldquo;accurate&rdquo; inline charges) was implemented, measured, found to be <strong>9% slower</strong> on i8080, and reverted.</p>
+</div>
+
+<h4>What changed in the code</h4>
+<table>
+  <thead><tr><th>Recommendation</th><th>Change</th><th>Where</th></tr></thead>
+  <tbody>
+    <tr><td><span class="badge warn">P0</span> cold-chunk cliff &amp; ASM crash</td>
+        <td><code>coldChunkLimit</code> default 48,000 &rarr; <strong>8,000</strong>. New hard cap <code>MAX_SAFE_CHUNK_BYTES = 32,000</code> for every PGO-planned method: hot and cold
+            budgets, direct-split chunks, the resident root and the trampoline helper (previously 48,000/60,000). A user-supplied <code>coldChunkLimit</code> or
+            <code>hugeMethodLimit</code> above 32,000 is clamped by the planner. The split <em>trigger</em> stays <code>hugeMethodLimit</code>.</td>
+        <td><code>MethodSplittingOptions</code>, <code>MethodSplitter.plan / planPgoTrampoline</code></td></tr>
+    <tr><td><span class="badge warn">P0</span> C2 inline budget &amp; hub</td>
+        <td><code>inlineLimit</code> default 0 &rarr; <strong>7,000</strong>; <code>dispatchHubThreading</code> default false &rarr; <strong>true</strong> (with and without a profile).</td>
+        <td><code>MethodSplittingOptions.Builder</code></td></tr>
+    <tr><td><span class="badge plan">P1</span> cold-exit sharing</td>
+        <td>New option <code>coldExitSharing</code> (default <strong>true</strong>, part of <code>cacheKeySuffix/equals/hashCode</code>). In <code>priceBlocks</code>, an exit whose in-chunk edge weight is
+            &le;&nbsp;<code>COLD_EXIT_FRACTION</code>&nbsp;(0.001)&nbsp;&times; the chunk&rsquo;s hottest block count gets the union store set, so pricing <em>and</em> emission use the shared store tail.
+            Only with a profile and <code>exitSpecificStoreBacks</code>. Sound because <code>loads &supe; stores</code>.</td>
+        <td><code>PgoPartitioner.priceBlocks</code></td></tr>
+    <tr><td><span class="badge plan">P1</span> compile time</td>
+        <td>(a) <code>fallsThroughToNext</code> is precomputed per block; (b) <code>orderBlocksForFallthrough</code> picks chain starts from a pre-sorted list with monotone cursors &mdash;
+            O(n&nbsp;log&nbsp;n) instead of O(n&sup2;) per call, <em>same order</em> as before; (c) <code>growSuper</code> never re-prices a super-node that already failed <code>fits</code>
+            for the same chunk; (d) <code>PgoSplitterEmitter</code> caches each chunk&rsquo;s block set instead of rebuilding a <code>HashSet</code> for every emitted block.</td>
+        <td><code>PgoPartitioner</code>, <code>PgoSplitterEmitter</code></td></tr>
+    <tr><td><span class="badge plan">P1</span> inline charges</td>
+        <td><strong>Tried and reverted.</strong> Width-aware charges (90&nbsp;B per byte access, 108&nbsp;B per global) plus charging only executed blocks. Ablation on i8080 (12&nbsp;s, median of
+            last 7, <code>results/fixes_i8080_ablation.txt</code>): with refinement 1,375 / 1,377&nbsp;ms; without it 1,259&nbsp;ms (= <code>x_rec</code> 1,251). Executed-only alone accounts for most of it
+            (1,310 when only it is removed); width-aware alone changes nothing (1,372). Lua: &plusmn;4% noise. The flat 230/100&nbsp;B charges on every block of a hot chunk keep it smaller than the
+            &ldquo;exact&rdquo; helper accounting would, and that padding pays for inline demand the model does not count (call, interruption and address helpers, OSR variants). The measured
+            per-width costs are kept as a comment next to the constants.</td>
+        <td><code>SplitterCfg</code> (unchanged charges)</td></tr>
+  </tbody>
+</table>
+
+<h4>Tests</h4>
+<ul>
+  <li>New in <code>PgoMethodSplitterTest</code>: <code>defaultsFollowHotSpotLimits</code>; <code>coldExitSharingMatchesInterpreterAndKeepsHotPathTogether</code> (a 40-arm dispatch loop: results match the interpreter
+      with sharing on and off, and with sharing the hot path stays in one resident chunk instead of being split into an extra chunk &mdash; the i8080 hub-isolation effect in miniature);
+      <code>everyChunkStaysBelow32KbEvenWithLargeColdLimit</code> (&asymp;&nbsp;51&nbsp;KB of cold code with <code>coldChunkLimit=60000</code>: every method &le;&nbsp;32,000&nbsp;B, results match the interpreter).
+      Both new tests use 130 unused <code>i64</code> locals so they exceed the direct splitter&rsquo;s 255 parameter slots and exercise the frame-based trampoline splitter.</li>
+  <li><code>voidResidentHelperLoopReentryAndHubTargetWithSinglePred</code> now pins <code>withInlineLimit(0)</code>: its hot arm makes 160 global accesses (&asymp;&nbsp;16&nbsp;KB of charged inline demand),
+      so the new default splits it further and the resident-helper corner case it tests would no longer arise. Its correctness assertions passed with the new defaults, too.</li>
+  <li>Full <code>compiler-tests</code> (60,334 tests, 63 skipped) and <code>machine-tests</code> (294 tests, build-time compiled with method splitting) pass.</li>
+</ul>
+
+<h4>Re-measured steady state</h4>
+<p>Same harness and method as &sect;8.4 (12&nbsp;s per arm, median of the last 7 invocations, load-gated); two JVM forks for the key arms (values separated by &ldquo;/&rdquo;, speed-up over upstream
+uses their mean). <code>pgo_default</code> and <code>x_rec</code> run on the pre-fix tree (<code>6ad3faf6</code> + inactive / active prototype knobs); <code>new_*</code> run on the fixed branch. @@hashes@@.</p>
+<table>
+  <thead><tr><th>Workload (ms)</th>@@table_head@@</tr></thead>
+  <tbody>
+@@table_body@@
+  </tbody>
+</table>
+<p><strong>Compile time</strong> (s, whole module, same runs):</p>
+<table>
+  <thead><tr><th>Workload</th><th class="num">upstream blind</th><th class="num">before fixes (PGO)</th><th class="num">x_rec</th><th class="num">fixed defaults (PGO)</th></tr></thead>
+  <tbody>
+@@compile_body@@
+  </tbody>
+</table>
+<p><strong>Reading the table.</strong> The fixed defaults reproduce <code>x_rec</code> within fork-to-fork noise on all seven workloads, so the prototype result of &sect;8.4 now holds for the
+shipped configuration. Relative to the branch before the fixes the gain is largest where &sect;8.6 found hub isolation (i8080 2.17&times;, binjgb 1.21&times;) and on Lua (1.15&ndash;1.34&times;, where the
+old default filled hot chunks past C2&rsquo;s inline budget). <strong>SQLite is the one regression</strong>: 547 &rarr; 555/559&nbsp;ms (&asymp;&nbsp;2%), consistent with &sect;8.4 (539.6 vs 549.3 for
+<code>x_rec</code>); in exchange compile time falls 9.6 &rarr; 2.9&nbsp;s and cold code stays JIT-able under profile mismatch (&sect;8.8). The profile&rsquo;s own contribution (fixed defaults with vs
+without profile) is unchanged from &sect;8.9: i8080 1.21&times;, binjgb 1.10&times;, Lua 0.97&ndash;1.08&times;, QuickJS 0.99&times;, SQLite 1.03&times; &mdash; most of the speed-up comes from chunk sizing
+for C2, which the fixed defaults now apply with or without a profile.</p>
+
+<h4>Still open</h4>
+<ul>
+  <li><strong>P2</strong> hub-aware knapsack seeding, hot chunks &le;&nbsp;~6&nbsp;KB for C1, resident mode for hot loops that do not contain block&nbsp;0, slimmer memory helpers (runtime),
+      and backend-aware charges (the compiler does not know which <code>Memory</code> implementation an instance will use, so this needs a new option).</li>
+  <li><code>predictedCrossings</code> still over-counts with hub threading; the <code>inlineLimit</code> cap still skips lukewarm pieces (&sect;8.11).</li>
+  <li>No per-function fallback that catches an ASM failure and retries with smaller rungs; the 32&nbsp;KB cap removes the known trigger.</li>
+</ul>

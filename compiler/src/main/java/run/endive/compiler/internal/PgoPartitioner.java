@@ -101,6 +101,12 @@ final class PgoPartitioner {
         }
     }
 
+    /**
+     * An exit whose profiled weight is at most this fraction of the chunk's hottest block count
+     * shares the union store-back tail (see {@link MethodSplittingOptions#coldExitSharing()}).
+     */
+    static final double COLD_EXIT_FRACTION = 0.001;
+
     private final SplitterCfg cfg;
     private final ExecutionProfile.FunctionProfile profile;
     private final MethodSplittingOptions options;
@@ -108,6 +114,7 @@ final class PgoPartitioner {
     private final long[] blockCounts;
     private final long funcHottest;
     private final Map<Long, Long> edgeWeights = new HashMap<>();
+    private final boolean[] fallsThrough; // block b falls through to block b + 1
 
     // Union-find atomic super-nodes (guarantees every chunk entry has entryEligible == true).
     private final int numSuper;
@@ -158,7 +165,13 @@ final class PgoPartitioner {
         }
         this.funcHottest = maxC;
 
-        // Record directed edge weights (exact from profile, or structural heuristic without profile).
+        this.fallsThrough = new boolean[numBlocks];
+        for (int b = 0; b < numBlocks; b++) {
+            fallsThrough[b] = computeFallsThroughToNext(b);
+        }
+
+        // Record directed edge weights (exact from profile, or structural heuristic without
+        // profile).
         for (int b = 0; b < numBlocks; b++) {
             var blk = cfg.blocks[b];
             if (!blk.reachable) {
@@ -491,13 +504,17 @@ final class PgoPartitioner {
         assign[seed] = id;
         Map<Integer, Long> frontier = new LinkedHashMap<>();
         expandFrontier(seed, assign, frontier);
+        // A candidate that did not fit is not priced again when another neighbour re-adds it to
+        // the frontier: the chunk only grows, so it would (almost always) fail again, and the
+        // re-pricing made growth quadratic in the number of pricing calls.
+        BitSet rejected = new BitSet(numSuper);
 
         while (!frontier.isEmpty()) {
             int best = -1;
             double bestDensity = -1.0;
             for (var e : frontier.entrySet()) {
                 int cand = e.getKey();
-                if (!cold && superObservedCold[cand]) {
+                if (rejected.get(cand) || (!cold && superObservedCold[cand])) {
                     continue;
                 }
                 double density = e.getValue() / Math.max(1.0, superBytes[cand]);
@@ -515,6 +532,7 @@ final class PgoPartitioner {
             if (!fits(priceSupers(id, list, cold), hotBudget, coldBudget)) {
                 list.subList(list.size() - 1, list.size()).clear();
                 assign[best] = -1;
+                rejected.set(best);
                 continue;
             }
             expandFrontier(best, assign, frontier);
@@ -564,8 +582,7 @@ final class PgoPartitioner {
         Arrays.fill(dist, Double.POSITIVE_INFINITY);
         int[] toward = new int[numBlocks];
         Arrays.fill(toward, -1);
-        PriorityQueue<int[]> pq =
-                new PriorityQueue<>(Comparator.comparingDouble(a -> dist[a[0]]));
+        PriorityQueue<int[]> pq = new PriorityQueue<>(Comparator.comparingDouble(a -> dist[a[0]]));
         dist[hub] = cfg.blocks[hub].bytes;
         pq.add(new int[] {hub});
         while (!pq.isEmpty()) {
@@ -679,7 +696,9 @@ final class PgoPartitioner {
         boolean[] frameLocals = new boolean[cfg.totalLocals];
 
         for (int c = 0; c < numChunks; c++) {
-            plans[c] = priceBlocks(c, chunkBlocks.get(c), chunkCold.get(c), forcedEntries, blockToChunk);
+            plans[c] =
+                    priceBlocks(
+                            c, chunkBlocks.get(c), chunkCold.get(c), forcedEntries, blockToChunk);
             for (int e = 0; e < plans[c].entries.length; e++) {
                 int entryBlk = plans[c].entries[e];
                 if (blockToChunk[entryBlk] == c) {
@@ -747,9 +766,7 @@ final class PgoPartitioner {
             }
         }
         boolean lowExitShare =
-                hasProfile
-                        && chunk0Weight > 0
-                        && chunk0ExitWeight * 10 <= chunk0Weight;
+                hasProfile && chunk0Weight > 0 && chunk0ExitWeight * 10 <= chunk0Weight;
         boolean residentEligible =
                 options.residentHotChunk()
                         && chunk0Set.get(0)
@@ -789,7 +806,8 @@ final class PgoPartitioner {
         // Order blocks to maximize hot fallthroughs.
         int[] ordered = orderBlocksForFallthrough(rawBlocks, inside);
 
-        // Identify entries (block 0, any block in chunk with a reachable predecessor outside, or any
+        // Identify entries (block 0, any block in chunk with a reachable predecessor outside, or
+        // any
         // cross-chunk target forced by replicated blocks).
         List<Integer> entryList = new ArrayList<>();
         for (int b : ordered) {
@@ -853,6 +871,27 @@ final class PgoPartitioner {
         BitSet stores = (BitSet) writes.clone();
         stores.and(exitLive);
 
+        // Cold-exit sharing: an exit-specific store set costs ~11 B per stored local in every
+        // exit stub. For exits the profile (almost) never takes, reuse the union store tail
+        // (the emitter jumps to it when the set equals {@code stores}). Storing extra locals is
+        // sound because {@code loads} contains {@code stores}, so unwritten ones hold their
+        // loaded value. This keeps dispatch hubs with hundreds of rarely taken targets cheap.
+        if (options.coldExitSharing() && options.exitSpecificStoreBacks() && hasProfile) {
+            double threshold = COLD_EXIT_FRACTION * pieceHottest;
+            for (var e : exitStores.entrySet()) {
+                int target = e.getKey();
+                long w = 0L;
+                for (int pred : cfg.blocks[target].predecessors) {
+                    if (inside.get(pred)) {
+                        w += edgeWeight(pred, target);
+                    }
+                }
+                if (w <= threshold) {
+                    e.setValue((BitSet) stores.clone());
+                }
+            }
+        }
+
         BitSet loads = new BitSet(cfg.totalLocals);
         for (int e : entries) {
             loads.or(cfg.blocks[e].liveIn);
@@ -885,9 +924,7 @@ final class PgoPartitioner {
         int abiLoads = countAbiLocals(loads);
         int abiStores = countAbiLocals(stores);
         int entrySwitchBytes =
-                entries.length <= 1
-                        ? 0
-                        : (entries.length == 2 ? 7 : 16 + 4 * entries.length);
+                entries.length <= 1 ? 0 : (entries.length == 2 ? 7 : 16 + 4 * entries.length);
         int extraExitStoreBytes = 0;
         if (options.exitSpecificStoreBacks() && exitStores.size() > 1) {
             for (var es : exitStores.values()) {
@@ -976,7 +1013,8 @@ final class PgoPartitioner {
             }
         }
         chain.sort(
-                (a, b) -> Integer.compare(b.neededLoads.cardinality(), a.neededLoads.cardinality()));
+                (a, b) ->
+                        Integer.compare(b.neededLoads.cardinality(), a.neededLoads.cardinality()));
         return chain;
     }
 
@@ -995,10 +1033,10 @@ final class PgoPartitioner {
                 !p.cold
                         && (options.inlineHeat() <= 0.0
                                 || !hasProfile
-                                || (funcHottest > 0
-                                        && p.inlineBytes > 0
-                                        && isHotPiece(p)));
-        if (options.inlineLimit() > 0 && applyInlineLimits && p.inlineBytes > options.inlineLimit()) {
+                                || (funcHottest > 0 && p.inlineBytes > 0 && isHotPiece(p)));
+        if (options.inlineLimit() > 0
+                && applyInlineLimits
+                && p.inlineBytes > options.inlineLimit()) {
             return false;
         }
         if (options.maxMemorySites() > 0
@@ -1032,8 +1070,24 @@ final class PgoPartitioner {
         if (n <= 1) {
             return rawBlocks.stream().mapToInt(Integer::intValue).toArray();
         }
-        List<Integer> sorted = new ArrayList<>(rawBlocks);
-        sorted.sort(Integer::compareTo);
+        Integer[] sorted = rawBlocks.toArray(new Integer[0]);
+        Arrays.sort(sorted);
+        // Chain starts: eligible blocks by (count desc, id asc), i.e. the first block in ID order
+        // with the highest count. Both lists are consumed with monotone cursors because placed
+        // blocks never become unplaced; this keeps ordering O(n log n) instead of O(n^2).
+        List<Integer> startOrder = new ArrayList<>(n);
+        for (int b : sorted) {
+            if (b == 0 || cfg.blocks[b].entryEligible) {
+                startOrder.add(b);
+            }
+        }
+        startOrder.sort(
+                (a, b) -> {
+                    int cmp = Long.compare(blockCounts[b], blockCounts[a]);
+                    return cmp != 0 ? cmp : Integer.compare(a, b);
+                });
+        int startCursor = 0;
+        int anyCursor = 0;
         BitSet placed = new BitSet(cfg.blocks.length);
         int[] out = new int[n];
         int outIdx = 0;
@@ -1045,23 +1099,16 @@ final class PgoPartitioner {
             if (outIdx == 0 && inside.get(0)) {
                 cur = 0;
             } else {
-                long bestScore = -1L;
-                for (int b : sorted) {
-                    if (!placed.get(b) && (b == 0 || cfg.blocks[b].entryEligible)) {
-                        long score = blockCounts[b];
-                        if (cur < 0 || score > bestScore) {
-                            bestScore = score;
-                            cur = b;
-                        }
-                    }
+                while (startCursor < startOrder.size() && placed.get(startOrder.get(startCursor))) {
+                    startCursor++;
                 }
-                if (cur < 0) {
-                    for (int b : sorted) {
-                        if (!placed.get(b)) {
-                            cur = b;
-                            break;
-                        }
+                if (startCursor < startOrder.size()) {
+                    cur = startOrder.get(startCursor);
+                } else {
+                    while (anyCursor < sorted.length && placed.get(sorted[anyCursor])) {
+                        anyCursor++;
                     }
+                    cur = anyCursor < sorted.length ? sorted[anyCursor] : -1;
                 }
             }
             while (cur >= 0 && !placed.get(cur)) {
@@ -1070,9 +1117,7 @@ final class PgoPartitioner {
                 // Follow fallthrough if internal and unplaced and heaviest/natural, else heaviest
                 // internal successor.
                 int next = -1;
-                if (fallsThroughToNext(cur)
-                        && inside.get(cur + 1)
-                        && !placed.get(cur + 1)) {
+                if (fallsThroughToNext(cur) && inside.get(cur + 1) && !placed.get(cur + 1)) {
                     next = cur + 1;
                 } else {
                     long bestW = -1L;
@@ -1093,6 +1138,10 @@ final class PgoPartitioner {
     }
 
     private boolean fallsThroughToNext(int blockId) {
+        return fallsThrough[blockId];
+    }
+
+    private boolean computeFallsThroughToNext(int blockId) {
         if (blockId + 1 >= cfg.blocks.length) {
             return false;
         }

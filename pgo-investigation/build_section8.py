@@ -221,6 +221,7 @@ SECTION = """
   hub threading), not the profile itself: on HotSpot the profile adds only <strong>~1&ndash;8%</strong> on interpreters and SQLite and
   <strong>~21%</strong> on the i8080 emulator. Two real <span class="badge warn">bugs</span> were found: packed cold chunks &gt;&nbsp;8&nbsp;KB are never JIT-compiled
   (under profile mismatch PGO became <strong>53% slower</strong> than blind) and cold chunks &gt;&nbsp;32&nbsp;KB can crash ASM (module compile failure).</p>
+  <p><strong>Update 2026-11-27:</strong> the P0/P1 fixes of &sect;8.10 are now applied on the branch and are the new defaults; re-measured in <a href="#s8-15">&sect;8.15</a>.</p>
 </div>
 
 <div class="cards">
@@ -421,17 +422,17 @@ function is hot (i8080).</p>
 
 <h3 id="s8-10">8.10 Recommendations (prioritised, with evidence)</h3>
 <table>
-  <thead><tr><th>#</th><th>Change</th><th>Evidence</th><th>Effort</th></tr></thead>
+  <thead><tr><th>#</th><th>Change</th><th>Evidence</th><th>Effort</th><th>Status (2026-11-27)</th></tr></thead>
   <tbody>
-    <tr><td><span class="badge warn">P0</span></td><td><code>coldChunkLimit</code> default <strong>8,000</strong> (= <code>hugeMethodLimit</code>); hard-cap any chunk &lt;&nbsp;32,000&nbsp;B.</td><td>&sect;8.8 (53% slower than blind &rarr; 28% faster), &sect;8.12 crash, SQLite compile 9.7&rarr;3.2&nbsp;s.</td><td>1 line</td></tr>
-    <tr><td><span class="badge warn">P0</span></td><td>Default <code>inlineLimit=7000</code> and <code>dispatchHubThreading=true</code> (also without profile).</td><td>Lua 1.27&ndash;1.38&times;, i8080 1.61&times;, binjgb 2.32&times; vs upstream; no-profile i7k+hub &asymp; best PGO on Lua.</td><td>defaults</td></tr>
-    <tr><td><span class="badge plan">P1</span></td><td><strong>Cold-exit sharing:</strong> exits taken &le;&nbsp;0.1% of the chunk&rsquo;s hottest block use the shared union store tail (pricing <em>and</em> emission; the emitter already picks the shared tail when the set equals <code>stores</code>). Optionally dedupe identical exit store sets into shared tails.</td><td>i8080 hub price 9,177&rarr;3,908&nbsp;B; crossings 67.9&nbsp;M&rarr;248; i8080 2,480&rarr;1,266&nbsp;ms; binjgb 389&rarr;359.</td><td>~25 lines (patch below)</td></tr>
-    <tr><td><span class="badge plan">P1</span></td><td>Width- and backend-aware inline charges; charge only executed sites (<code>blockCount&nbsp;&gt;&nbsp;0</code>).</td><td>&sect;8.5 cost table (byte 49&ndash;93 B vs int 223&ndash;359 B).</td><td>small</td></tr>
-    <tr><td><span class="badge plan">P1</span></td><td>Compile time: do not order blocks inside incremental pricing (only the <code>3&nbsp;B&nbsp;&times;&nbsp;brokenFallthroughs</code> term needs it), cache <code>fallsThroughToNext</code> per block, never retry a super-node that already failed <code>fits</code> at the same chunk size.</td><td>JFR: 75% of SQLite PGO compile in <code>priceBlocks</code>; 61% in <code>orderBlocksForFallthrough</code> (O(n&sup2;) per call &rArr; O(n&sup3;) growth).</td><td>small</td></tr>
-    <tr><td><span class="badge plan">P2</span></td><td>Hub-aware seeding: seed = loop + hub + handlers greedily by <code>edgeWeight / (bytes + executed charges)</code> until C2 demand &le;&nbsp;DML&minus;margin; remaining handlers into small single-entry chunks with hub threading.</td><td>Handler skew &sect;8.6; &sect;8.7 objective.</td><td>medium</td></tr>
-    <tr><td><span class="badge plan">P2</span></td><td>Keep hot chunks &le;&nbsp;~6&nbsp;KB (C1 bailout) and make resident mode possible when the hot loop does not contain block&nbsp;0.</td><td>&sect;8.2 C1 list; i8080/binjgb hot loops never resident.</td><td>small</td></tr>
-    <tr><td><span class="badge plan">P2</span></td><td>Runtime: slimmer memory-helper inline trees (each int access burns 223&ndash;359 B of DML) or a ByteArray-backed default for emulator-style guests.</td><td>i8080 1,390&rarr;796&nbsp;ms with <code>ByteArrayMemory</code>.</td><td>runtime change</td></tr>
-    <tr><td><span class="badge drop">P3</span></td><td>Methodology: time-based steady state (&ge;&nbsp;10&nbsp;s or CV&nbsp;&lt;&nbsp;1%), &ge;&nbsp;3 forks, upstream as the blind baseline, cross-validated profiles; consider JDK&nbsp;25 AOT cache with AOT method profiling (JEP&nbsp;515) for build-time-compiled modules to shorten warm-up.</td><td>&sect;8.2&ndash;8.3; i8080 pgo_default bimodal.</td><td>harness</td></tr>
+    <tr><td><span class="badge warn">P0</span></td><td><code>coldChunkLimit</code> default <strong>8,000</strong> (= <code>hugeMethodLimit</code>); hard-cap any chunk &lt;&nbsp;32,000&nbsp;B.</td><td>&sect;8.8 (53% slower than blind &rarr; 28% faster), &sect;8.12 crash, SQLite compile 9.7&rarr;3.2&nbsp;s.</td><td>1 line</td><td><span class="badge done">applied</span> &sect;8.15</td></tr>
+    <tr><td><span class="badge warn">P0</span></td><td>Default <code>inlineLimit=7000</code> and <code>dispatchHubThreading=true</code> (also without profile).</td><td>Lua 1.27&ndash;1.38&times;, i8080 1.61&times;, binjgb 2.32&times; vs upstream; no-profile i7k+hub &asymp; best PGO on Lua.</td><td>defaults</td><td><span class="badge done">applied</span> &sect;8.15</td></tr>
+    <tr><td><span class="badge plan">P1</span></td><td><strong>Cold-exit sharing:</strong> exits taken &le;&nbsp;0.1% of the chunk&rsquo;s hottest block use the shared union store tail (pricing <em>and</em> emission; the emitter already picks the shared tail when the set equals <code>stores</code>). Optionally dedupe identical exit store sets into shared tails.</td><td>i8080 hub price 9,177&rarr;3,908&nbsp;B; crossings 67.9&nbsp;M&rarr;248; i8080 2,480&rarr;1,266&nbsp;ms; binjgb 389&rarr;359.</td><td>~25 lines (patch below)</td><td><span class="badge done">applied</span> &sect;8.15</td></tr>
+    <tr><td><span class="badge plan">P1</span></td><td>Width- and backend-aware inline charges; charge only executed sites (<code>blockCount&nbsp;&gt;&nbsp;0</code>).</td><td>&sect;8.5 cost table (byte 49&ndash;93 B vs int 223&ndash;359 B).</td><td>small</td><td><span class="badge warn">tried, reverted</span> &sect;8.15</td></tr>
+    <tr><td><span class="badge plan">P1</span></td><td>Compile time: do not order blocks inside incremental pricing (only the <code>3&nbsp;B&nbsp;&times;&nbsp;brokenFallthroughs</code> term needs it), cache <code>fallsThroughToNext</code> per block, never retry a super-node that already failed <code>fits</code> at the same chunk size.</td><td>JFR: 75% of SQLite PGO compile in <code>priceBlocks</code>; 61% in <code>orderBlocksForFallthrough</code> (O(n&sup2;) per call &rArr; O(n&sup3;) growth).</td><td>small</td><td><span class="badge done">applied</span> &sect;8.15</td></tr>
+    <tr><td><span class="badge plan">P2</span></td><td>Hub-aware seeding: seed = loop + hub + handlers greedily by <code>edgeWeight / (bytes + executed charges)</code> until C2 demand &le;&nbsp;DML&minus;margin; remaining handlers into small single-entry chunks with hub threading.</td><td>Handler skew &sect;8.6; &sect;8.7 objective.</td><td>medium</td><td><span class="badge drop">open</span></td></tr>
+    <tr><td><span class="badge plan">P2</span></td><td>Keep hot chunks &le;&nbsp;~6&nbsp;KB (C1 bailout) and make resident mode possible when the hot loop does not contain block&nbsp;0.</td><td>&sect;8.2 C1 list; i8080/binjgb hot loops never resident.</td><td>small</td><td><span class="badge drop">open</span></td></tr>
+    <tr><td><span class="badge plan">P2</span></td><td>Runtime: slimmer memory-helper inline trees (each int access burns 223&ndash;359 B of DML) or a ByteArray-backed default for emulator-style guests.</td><td>i8080 1,390&rarr;796&nbsp;ms with <code>ByteArrayMemory</code>.</td><td>runtime change</td><td><span class="badge drop">open</span></td></tr>
+    <tr><td><span class="badge drop">P3</span></td><td>Methodology: time-based steady state (&ge;&nbsp;10&nbsp;s or CV&nbsp;&lt;&nbsp;1%), &ge;&nbsp;3 forks, upstream as the blind baseline, cross-validated profiles; consider JDK&nbsp;25 AOT cache with AOT method profiling (JEP&nbsp;515) for build-time-compiled modules to shorten warm-up.</td><td>&sect;8.2&ndash;8.3; i8080 pgo_default bimodal.</td><td>harness</td><td><span class="badge plan">harness only</span></td></tr>
   </tbody>
 </table>
 
@@ -460,7 +461,7 @@ function is hot (i8080).</p>
 Any chunk &gt;&nbsp;32,767&nbsp;B is exposed. Capping chunks below 32&nbsp;KB (P0) removes the risk; a per-function fallback that catches this and retries with a smaller cold rung would make it fail-safe.</p>
 
 <h3 id="s8-13">8.13 Prototype patch used for the &ldquo;x_*&rdquo; arms</h3>
-<p>Investigation-only, behind system properties, in a scratch worktree (the branch is unchanged). Full diff incl. debug dumps: <code>pgo-investigation/prototype-knobs.patch</code>. The functional part:</p>
+<p>Investigation-only, behind system properties, in a scratch worktree. Cold-exit sharing from this patch is now a real option in the branch (&sect;8.15); hot-trim and executed-only charging are not. Full diff incl. debug dumps: <code>pgo-investigation/prototype-knobs.patch</code>. The functional part:</p>
 <pre>// PgoPartitioner.priceBlocks(...) after exitStores &amp;= writes:
 if (COLD_EXIT_SHARED &amp;&amp; hasProfile) {                  // -Dpgo.x.coldExitShared=true
     for (var e : exitStores.entrySet()) {
@@ -494,8 +495,58 @@ Semantics are preserved by construction (the union store tail writes a superset 
       <code>git worktree add --detach &lt;dir&gt;/upstream 8007f554</code> and <code>git worktree add --detach &lt;dir&gt;/pgodbg 6ad3faf6</code> + <code>git apply prototype-knobs.patch</code>).</li>
   <li><code>python3 pgo-investigation/build_section8.py</code> regenerates this section from the result files.</li>
 </ul>
+
+@@fixes_section@@
 <!-- S8-END -->
 """
+
+def fixes_section():
+    """Section 8.15: fixes applied on 2026-11-27, with the re-measured steady state (2 forks)."""
+    rows = {}
+    for line in (RES / "fixes_final.txt").read_text().splitlines():
+        if "{" not in line:
+            continue
+        wl = line.split()[1]
+        # Older campaign.sh runs cut lines at 175 chars, so parse fields instead of the JSON.
+        d = {k: re.search(r'"%s":"?([^",}]+)' % k, line).group(1)
+             for k in ("label", "compile_ms", "median_ms", "stdout_fnv")}
+        r = rows.setdefault(wl, {}).setdefault(d["label"], {"med": [], "comp": [], "fnv": set()})
+        r["med"].append(float(d["median_ms"]))
+        r["comp"].append(float(d["compile_ms"]))
+        r["fnv"].add(d["stdout_fnv"])
+    arms = ["stock_blind", "pgo_default", "x_rec", "new_default", "new_noprof"]
+    names = {"stock_blind": "upstream<br>blind", "pgo_default": "branch before<br>fixes (PGO)",
+             "x_rec": "prototype<br>x_rec", "new_default": "<strong>fixed defaults</strong><br>(PGO)",
+             "new_noprof": "fixed defaults<br>no profile"}
+    hashes_ok = all(len(set().union(*(r[a]["fnv"] for a in arms if a in r))) == 1 for r in rows.values())
+    mean = lambda xs: sum(xs) / len(xs)
+    def ms(v):
+        return ("{:,.0f}".format(v)) if v >= 100 else ("%.2f" % v)
+    head = "".join('<th class="num">%s</th>' % names[a] for a in arms)
+    body, comp = [], []
+    for wl, r in rows.items():
+        base = mean(r["stock_blind"]["med"])
+        best = min(mean(r[a]["med"]) for a in arms if a in r)
+        cells = []
+        for a in arms:
+            if a not in r:
+                cells.append('<td class="num">&mdash;</td>')
+                continue
+            v = mean(r[a]["med"])
+            txt = "%s<br><small>%.2f&times;</small>" % (" / ".join(ms(x) for x in r[a]["med"]), base / v)
+            cells.append('<td class="num">%s</td>' % (("<strong>%s</strong>" % txt) if v == best else txt))
+        body.append("<tr><td><code>%s</code></td>%s</tr>" % (wl, "".join(cells)))
+        if all(a in r for a in ("stock_blind", "pgo_default", "x_rec", "new_default")):
+            comp.append('<tr><td><code>%s</code></td>%s</tr>' % (wl, "".join(
+                '<td class="num">%.2f</td>' % (mean(r[a]["comp"]) / 1e3)
+                for a in ("stock_blind", "pgo_default", "x_rec", "new_default"))))
+    return FIXES_TEMPLATE.replace("@@table_head@@", head).replace("@@table_body@@", "\n".join(body)) \
+        .replace("@@compile_body@@", "\n".join(comp)) \
+        .replace("@@hashes@@", "Every arm produced the same guest-output hash per workload" if hashes_ok else
+                 "<strong>WARNING: guest-output hashes differ between arms</strong>")
+
+
+FIXES_TEMPLATE = (ROOT / "pgo-investigation" / "section8_15.html").read_text()
 
 def scope(svg, prefix):
     """SVG <style> rules are page-global: prefix every class so figures never restyle each other."""
@@ -504,6 +555,7 @@ def scope(svg, prefix):
 
 for _i, _f in enumerate((fig_warmup, fig_speedup, fig_dml, fig_hub)):
     SECTION = SECTION.replace("@@" + _f.__name__ + "@@", scope(_f(), "s8f%d-" % (_i + 4)))
+SECTION = SECTION.replace("@@fixes_section@@", fixes_section())
 
 S6_NOTE = """<!-- S8-NOTE --><div class="callout amber">
   <p><strong>Superseded (see <a href="#s8">&sect;8</a>):</strong> the 5&nbsp;warm-up&nbsp;+&nbsp;7 window below falls inside HotSpot&rsquo;s compile storm, and the &ldquo;stock_blind&rdquo; column does not match upstream

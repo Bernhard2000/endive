@@ -37,6 +37,11 @@ import run.endive.wasm.types.ValType;
 final class SplitterCfg {
 
     static final int MAX_SPILL = 8;
+    // Charged per memory/global access in every non-cold block of a hot chunk. Measured C2 inline
+    // costs (JDK 25, ByteBufferMemory) are 223-248 B for 16/32/64-bit accesses, 85-93 B for byte
+    // accesses and 107-109 B for globals, but charging byte accesses less and charging only
+    // executed blocks made i8080 9% slower (1,259 -> 1,375 ms): the flat charges also pad for
+    // inline demand the model does not count (call/interruption helpers), so they stay flat.
     static final int MEMORY_INLINE_CHARGE = 230;
     static final int GLOBAL_INLINE_CHARGE = 100;
     static final ValType[] EMPTY_STACK = new ValType[0];

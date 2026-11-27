@@ -44,7 +44,9 @@ public class PgoMethodSplitterTest {
     @Test
     public void profileGuidedDirectSplitPrefersColdBoundary() {
         StringBuilder sb = new StringBuilder();
-        sb.append("(module (func (export \"run\") (param $coldFlag i32) (param $x i32) (result i32)\n");
+        sb.append(
+                "(module (func (export \"run\") (param $coldFlag i32) (param $x i32) (result"
+                        + " i32)\n");
         sb.append("  (local $acc i32)\n");
         sb.append("  (local.set $acc (local.get $x))\n");
         // Several empty-stack blocks guarded by $coldFlag so PGO finds cold cut points cleanly.
@@ -85,10 +87,8 @@ public class PgoMethodSplitterTest {
         var splitInst = Instance.builder(module).withMachineFactory(splitFactory).build();
         var interp = Instance.builder(module).build();
 
-        assertArrayEquals(
-                interp.export("run").apply(0, 42), splitInst.export("run").apply(0, 42));
-        assertArrayEquals(
-                interp.export("run").apply(1, 42), splitInst.export("run").apply(1, 42));
+        assertArrayEquals(interp.export("run").apply(0, 42), splitInst.export("run").apply(0, 42));
+        assertArrayEquals(interp.export("run").apply(1, 42), splitInst.export("run").apply(1, 42));
 
         var methods = inspectBytecodeSizes(module, opts);
         assertTrue(
@@ -564,7 +564,8 @@ public class PgoMethodSplitterTest {
         ExecutionProfile loaded = ExecutionProfile.load(profilePath);
         assertNotNull(loaded.function(0));
 
-        var opts = MethodSplittingOptions.defaults().toBuilder().withExecutionProfile(loaded).build();
+        var opts =
+                MethodSplittingOptions.defaults().toBuilder().withExecutionProfile(loaded).build();
         var pgoInst =
                 Instance.builder(module)
                         .withMachineFactory(
@@ -614,7 +615,8 @@ public class PgoMethodSplitterTest {
                         + " (i32.gt_s (local.get $iters) (i32.const 0))))\n");
         sb.append("            (local.set $iters (i32.sub (local.get $iters) (i32.const 1)))\n");
         sb.append("            (br $L))\n");
-        // Warm arm1 (~1600 B) forces separate non-cold Chunk 1 which replicates hub & exits to Chunk 0
+        // Warm arm1 (~1600 B) forces separate non-cold Chunk 1 which replicates hub & exits to
+        // Chunk 0
         for (int k = 0; k < 100; k++) {
             sb.append("          (global.set $acc (i32.add (global.get $acc) (i32.const 2)))\n");
         }
@@ -650,6 +652,10 @@ public class PgoMethodSplitterTest {
                         .withHugeMethodLimit(2600)
                         .withResidentHotChunk(true)
                         .withDispatchHubThreading(true)
+                        // The hot arm makes 160 global accesses (~17 KB of C2 inline demand), so
+                        // the default inline budget would split it further; this test is about
+                        // the resident/hub corner case, not inline budgeting.
+                        .withInlineLimit(0)
                         .withExecutionProfile(collector.snapshot())
                         .build();
         var splitFactory =
@@ -673,6 +679,211 @@ public class PgoMethodSplitterTest {
         assertTrue(
                 methods.keySet().stream().anyMatch(m -> m.startsWith("trampoline_")),
                 () -> "Expected resident trampoline helper for void fn: " + methods.keySet());
+    }
+
+    @Test
+    public void defaultsFollowHotSpotLimits() {
+        var d = MethodSplittingOptions.defaults();
+        assertEquals(8000, d.coldChunkLimit());
+        assertEquals(7000, d.inlineLimit());
+        assertTrue(d.dispatchHubThreading());
+        assertTrue(d.coldExitSharing());
+        assertFalse(
+                d.cacheKeySuffix()
+                        .equals(d.toBuilder().withColdExitSharing(false).build().cacheKeySuffix()));
+    }
+
+    @Test
+    public void coldExitSharingMatchesInterpreterAndKeepsHotPathTogether() {
+        // Dispatch loop over 40 arms writing 8 different locals; the profile only exercises the
+        // looping arms 0 and 1, so the other 38 hub exits are cold and may share the union store
+        // tail.
+        int arms = 40;
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module (func (export \"run\") (param $pc i32) (param $n i32) (result i32)\n");
+        for (int v = 0; v < 8; v++) {
+            sb.append("  (local $l").append(v).append(" i32)\n");
+        }
+        appendUnusedSlotLocals(sb);
+        sb.append("  (loop $L\n");
+        sb.append("    (block $done\n");
+        for (int k = arms - 1; k >= 0; k--) {
+            sb.append("    (block $t").append(k).append("\n");
+        }
+        sb.append("      (br_table");
+        for (int k = 0; k < arms; k++) {
+            sb.append(" $t").append(k);
+        }
+        sb.append(" $done (local.get $pc)))\n");
+        for (int k = 0; k < arms; k++) {
+            String l = "$l" + (k % 8);
+            for (int r = 0; r < 6; r++) {
+                sb.append("      (local.set ")
+                        .append(l)
+                        .append(" (i32.add (local.get ")
+                        .append(l)
+                        .append(") (i32.const ")
+                        .append(k * 7 + r + 1)
+                        .append(")))\n");
+            }
+            if (k < 2) {
+                sb.append("      (local.set $pc (select (i32.and (local.get $n) (i32.const 1))")
+                        .append(" (i32.const ")
+                        .append(arms)
+                        .append(")")
+                        .append(" (i32.gt_s (local.get $n) (i32.const 0))))\n");
+                sb.append("      (local.set $n (i32.sub (local.get $n) (i32.const 1)))\n");
+                sb.append("      (br $L))\n");
+            } else {
+                // Cold arms only need $l0 and their own local, so each exit from the hot chunk
+                // has its own (smaller) store set unless it shares the union tail.
+                sb.append("      (return (i32.add (local.get $l0) (local.get ")
+                        .append(l)
+                        .append("))))\n");
+            }
+        }
+        sb.append("  )\n");
+        sb.append("  (i32.add (i32.add (i32.add (local.get $l0) (local.get $l1))");
+        sb.append(" (i32.add (local.get $l2) (local.get $l3)))");
+        sb.append(" (i32.add (i32.add (local.get $l4) (local.get $l5))");
+        sb.append(" (i32.add (local.get $l6) (local.get $l7))))))\n");
+
+        WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+        var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+        var profInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withProfileCollector(collector)
+                                        .compile())
+                        .build();
+        profInst.export("run").apply(0, 200);
+        ExecutionProfile profile = collector.snapshot();
+
+        var interp = Instance.builder(module).build();
+        Map<Boolean, Map<String, Integer>> layouts = new LinkedHashMap<>();
+        for (boolean sharing : new boolean[] {false, true}) {
+            var opts =
+                    MethodSplittingOptions.builder()
+                            .withEnabled(true)
+                            .withHugeMethodLimit(1500)
+                            .withColdExitSharing(sharing)
+                            .withExecutionProfile(profile)
+                            .build();
+            var inst =
+                    Instance.builder(module)
+                            .withMachineFactory(
+                                    MachineFactoryCompiler.builder(module)
+                                            .withInterpreterFallback(InterpreterFallback.FAIL)
+                                            .withMethodSplitting(opts)
+                                            .compile())
+                            .build();
+            for (int pc = 0; pc <= arms; pc++) {
+                for (int n : new int[] {0, 5}) {
+                    assertArrayEquals(
+                            interp.export("run").apply(pc, n),
+                            inst.export("run").apply(pc, n),
+                            "sharing=" + sharing + " pc=" + pc + " n=" + n);
+                }
+            }
+            var methods = inspectBytecodeSizes(module, opts);
+            Map<String, Integer> funcMethods = new LinkedHashMap<>();
+            methods.forEach(
+                    (name, size) -> {
+                        if (name.endsWith("func_0")) {
+                            funcMethods.put(name, size);
+                        }
+                    });
+            layouts.put(sharing, funcMethods);
+        }
+        // Without sharing, the 38 exit-specific store stubs inflate the hot chunk's price so the
+        // loop exit is pushed into an extra hot chunk (the i8080 hub-isolation effect in small).
+        // With sharing the whole hot path fits one chunk, which then becomes resident in func_0.
+        assertTrue(
+                layouts.get(false).containsKey("chunk0_func_0"),
+                () -> "expected a non-resident hot chunk without sharing: " + layouts);
+        assertTrue(
+                layouts.get(true).containsKey("trampoline_func_0")
+                        && !layouts.get(true).containsKey("chunk0_func_0")
+                        && layouts.get(true).size() < layouts.get(false).size(),
+                () -> "expected a resident, less fragmented layout with sharing: " + layouts);
+    }
+
+    @Test
+    public void everyChunkStaysBelow32KbEvenWithLargeColdLimit() {
+        // ~40 KB of observed-cold if-bodies between hot condition checks: with a 60 KB cold
+        // limit they used to be packed into one multi-entry cold chunk over 32 KB.
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module (func (export \"run\") (param $flag i32) (param $x i32) (result i32)\n");
+        sb.append("  (local $acc i32)\n");
+        appendUnusedSlotLocals(sb);
+        sb.append("  (local.set $acc (local.get $x))\n");
+        for (int b = 0; b < 300; b++) {
+            sb.append("  (if (i32.eq (local.get $flag) (i32.const ")
+                    .append(b % 7 + 1)
+                    .append(")) (then\n");
+            for (int k = 0; k < 20; k++) {
+                sb.append("    (local.set $acc (i32.add (local.get $acc) (i32.const ")
+                        .append(b * 20 + k)
+                        .append(")))\n");
+            }
+            sb.append("  ))\n");
+        }
+        sb.append("  (local.get $acc)))\n");
+
+        WasmModule module = Parser.parse(Wat2Wasm.parse(sb.toString()));
+        var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
+        var profInst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withProfileCollector(collector)
+                                        .compile())
+                        .build();
+        profInst.export("run").apply(0, 1);
+
+        var opts =
+                MethodSplittingOptions.builder()
+                        .withEnabled(true)
+                        .withColdChunkLimit(60000)
+                        .withExecutionProfile(collector.snapshot())
+                        .build();
+        var methods = inspectBytecodeSizes(module, opts);
+        int total =
+                methods.entrySet().stream()
+                        .filter(e -> e.getKey().endsWith("func_0"))
+                        .mapToInt(Map.Entry::getValue)
+                        .sum();
+        assertTrue(total > 36000, () -> "test function too small: " + methods);
+        for (var e : methods.entrySet()) {
+            assertTrue(e.getValue() <= 32000, () -> "method over 32 KB: " + e);
+        }
+
+        var interp = Instance.builder(module).build();
+        var inst =
+                Instance.builder(module)
+                        .withMachineFactory(
+                                MachineFactoryCompiler.builder(module)
+                                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                                        .withMethodSplitting(opts)
+                                        .compile())
+                        .build();
+        for (int flag = 0; flag <= 7; flag++) {
+            assertArrayEquals(
+                    interp.export("run").apply(flag, 3), inst.export("run").apply(flag, 3));
+        }
+    }
+
+    /**
+     * Unused i64 locals push the function past the direct splitter's 255 parameter slots, forcing
+     * the frame-based trampoline splitter (the one with exit store-backs and cold packing).
+     */
+    private static void appendUnusedSlotLocals(StringBuilder sb) {
+        for (int v = 0; v < 130; v++) {
+            sb.append("  (local $u").append(v).append(" i64)\n");
+        }
     }
 
     private static Map<String, Integer> inspectBytecodeSizes(

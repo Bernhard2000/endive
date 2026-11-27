@@ -116,6 +116,10 @@ final class MethodSplitter {
     static final int MIN_INSTRUCTIONS = 200;
     // Sizes are estimates, so stay well under the JVM's 64 KB even with a raised limit.
     private static final int MAX_CHUNK_SIZE = Math.min(Compiler.HUGE_METHOD_LIMIT, 48000);
+    // Hard cap for every PGO-planned method. Above 32,767 B, branch offsets need goto_w, and ASM's
+    // ClassWriter rewrite of those (replaceAsmInstructions) was seen to throw
+    // ArrayIndexOutOfBoundsException on a 45 KB multi-entry cold chunk, failing the whole module.
+    static final int MAX_SAFE_CHUNK_BYTES = 32000;
     private static final int SWITCH_CUT_MIN_TARGETS = 8;
     private static final int MAX_TRAMPOLINE_CHUNKS = 4096;
     private static final int MAX_SPILL = 8;
@@ -247,7 +251,9 @@ final class MethodSplitter {
         }
 
         if (overHugeLimit && splitter.canSplitDirect()) {
-            int[] starts = splitter.planDirectWithProfile(branches, cfg, funcProfile, limit);
+            int[] starts =
+                    splitter.planDirectWithProfile(
+                            branches, cfg, funcProfile, Math.min(limit, MAX_SAFE_CHUNK_BYTES));
             if (starts != null) {
                 return new Plan(
                         cfg.totalBytes,
@@ -265,7 +271,9 @@ final class MethodSplitter {
         }
 
         if (frameCtx == null) {
-            return overHugeLimit ? splitter.planTrampoline(cfg.totalBytes, branches, null, null) : null;
+            return overHugeLimit
+                    ? splitter.planTrampoline(cfg.totalBytes, branches, null, null)
+                    : null;
         }
         Plan pgoPlan =
                 planPgoTrampoline(
@@ -279,9 +287,7 @@ final class MethodSplitter {
         if (pgoPlan != null) {
             return pgoPlan;
         }
-        return overHugeLimit
-                ? splitter.planTrampoline(cfg.totalBytes, branches, null, null)
-                : null;
+        return overHugeLimit ? splitter.planTrampoline(cfg.totalBytes, branches, null, null) : null;
     }
 
     private static Plan planPgoTrampoline(
@@ -293,13 +299,18 @@ final class MethodSplitter {
             int limit,
             boolean requireResidentColdOnly) {
         PgoPartitioner partitioner = new PgoPartitioner(cfg, funcProfile, options);
+        int chunkLimit = Math.min(limit, MAX_SAFE_CHUNK_BYTES);
         int coldLimit =
-                options.coldChunkLimit() > 0 ? Math.max(options.coldChunkLimit(), limit) : limit;
+                Math.min(
+                        options.coldChunkLimit() > 0
+                                ? Math.max(options.coldChunkLimit(), chunkLimit)
+                                : chunkLimit,
+                        MAX_SAFE_CHUNK_BYTES);
         int[] rungs = {
-            Math.max(512, limit - 64),
-            Math.max(512, (int) (limit * 0.90)),
-            Math.max(512, (int) (limit * 0.80)),
-            Math.max(512, (int) (limit * 0.70))
+            Math.max(512, chunkLimit - 64),
+            Math.max(512, (int) (chunkLimit * 0.90)),
+            Math.max(512, (int) (chunkLimit * 0.80)),
+            Math.max(512, (int) (chunkLimit * 0.70))
         };
 
         for (int rungBudget : rungs) {
@@ -334,16 +345,16 @@ final class MethodSplitter {
                 int numChunks = res.chunks.length;
                 int rootSize = sizes[numChunks];
                 int helperSize = resident ? sizes[numChunks + 1] : 0;
-                int rootCap = resident ? limit : Math.max(limit, 48000);
-                int helperCap = Math.max(limit, 48000);
+                int rootCap = resident ? chunkLimit : MAX_SAFE_CHUNK_BYTES;
+                int helperCap = MAX_SAFE_CHUNK_BYTES;
                 if (rootSize > rootCap || helperSize > helperCap) {
                     continue;
                 }
                 boolean ok = true;
                 int startChunk = resident ? 1 : 0;
                 for (int c = startChunk; c < numChunks; c++) {
-                    int cap = res.chunks[c].cold ? coldLimit : limit;
-                    if (sizes[c] > cap || sizes[c] > 60000) {
+                    int cap = res.chunks[c].cold ? coldLimit : chunkLimit;
+                    if (sizes[c] > cap) {
                         ok = false;
                         break;
                     }
@@ -992,8 +1003,7 @@ final class MethodSplitter {
                 if (b >= 0 && profilePlan.cfg.blocks[b].successors.length > 1) {
                     if (ins.opcode() == CompilerOpCode.IFEQ
                             || ins.opcode() == CompilerOpCode.IFNE) {
-                        emitDirectProfileBranch(
-                                profilePlan, b, idx, ins, countersSlot, asm);
+                        emitDirectProfileBranch(profilePlan, b, idx, ins, countersSlot, asm);
                         continue;
                     }
                 }
@@ -1005,10 +1015,11 @@ final class MethodSplitter {
                                     && SparseSwitchEmitter.shouldLower(ins))
                             || (profilePlan != null
                                     && profilePlan.cfg.instructionBlock[idx] >= 0
-                                    && profilePlan.cfg.blocks[
-                                                    profilePlan.cfg.instructionBlock[idx]]
-                                            .successors
-                                            .length
+                                    && profilePlan
+                                                    .cfg
+                                                    .blocks[profilePlan.cfg.instructionBlock[idx]]
+                                                    .successors
+                                                    .length
                                             > 1))) {
                 emitDirectSwitch(
                         plan,
@@ -1450,8 +1461,7 @@ final class MethodSplitter {
                     if (ins.operands().anyMatch(visitedTargets::contains)) {
                         emitInvokeStatic(asm, CHECK_INTERRUPTION);
                     }
-                    Map<Long, Label> inChunkCounterStubs =
-                            multiSucc ? new HashMap<>() : Map.of();
+                    Map<Long, Label> inChunkCounterStubs = multiSucc ? new HashMap<>() : Map.of();
                     int n = ins.operandCount() - 1;
                     Label[] table = new Label[n];
                     for (int i = 0; i < n; i++) {

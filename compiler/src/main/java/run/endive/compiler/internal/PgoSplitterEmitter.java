@@ -14,7 +14,6 @@ import static run.endive.compiler.internal.CompilerUtil.abiEntries;
 import static run.endive.compiler.internal.CompilerUtil.emitInvokeStatic;
 import static run.endive.compiler.internal.CompilerUtil.emitJvmToLong;
 import static run.endive.compiler.internal.CompilerUtil.emitLoadAbiValue;
-import static run.endive.compiler.internal.CompilerUtil.emitLongToJvm;
 import static run.endive.compiler.internal.CompilerUtil.emitStoreAbiValue;
 import static run.endive.compiler.internal.CompilerUtil.emitStoreValue;
 import static run.endive.compiler.internal.CompilerUtil.jvmReturnType;
@@ -82,6 +81,9 @@ final class PgoSplitterEmitter {
     private final Map<Long, Label> labels = new HashMap<>();
     private final Label[] blockLabels;
     private final Set<Long> visitedTargets = new HashSet<>();
+    // Lazily built block-membership sets per chunk; emitChunkBlock used to rebuild one for every
+    // block it emitted (O(blocks^2) per chunk, repeated by every measureAllSizes call).
+    private Set<Integer>[] chunkBlockSets;
 
     PgoSplitterEmitter(
             SplitterCfg cfg,
@@ -376,15 +378,7 @@ final class PgoSplitterEmitter {
         for (int idx = 0; idx < chunk0.blocks.length; idx++) {
             int b = chunk0.blocks[idx];
             int nextInChunk = idx + 1 < chunk0.blocks.length ? chunk0.blocks[idx + 1] : -1;
-            emitChunkBlock(
-                    0,
-                    b,
-                    nextInChunk,
-                    entryCtx,
-                    frameSlot,
-                    coldTargetStubs,
-                    true,
-                    asm);
+            emitChunkBlock(0, b, nextInChunk, entryCtx, frameSlot, coldTargetStubs, true, asm);
         }
 
         // Emit per-target cold transition stubs.
@@ -410,7 +404,10 @@ final class PgoSplitterEmitter {
                 }
                 if (customStores) {
                     storeLocalsToFrame(exitStoreSet, frameSlot, entryCtx, asm);
-                    asm.iconst(packPc(result.blockToChunk[targetBlk], result.blockToEntryIdx[targetBlk]));
+                    asm.iconst(
+                            packPc(
+                                    result.blockToChunk[targetBlk],
+                                    result.blockToEntryIdx[targetBlk]));
                     asm.store(nextPcSlot, INT_TYPE);
                     asm.goTo(callTrampoline);
                     continue;
@@ -629,15 +626,7 @@ final class PgoSplitterEmitter {
         for (int idx = 0; idx < chunk.blocks.length; idx++) {
             int b = chunk.blocks[idx];
             int nextInChunk = idx + 1 < chunk.blocks.length ? chunk.blocks[idx + 1] : -1;
-            emitChunkBlock(
-                    chunkId,
-                    b,
-                    nextInChunk,
-                    ctx,
-                    frameSlot,
-                    externalStubs,
-                    false,
-                    asm);
+            emitChunkBlock(chunkId, b, nextInChunk, ctx, frameSlot, externalStubs, false, asm);
         }
 
         // Emit external exit stubs (with optional exit-specific store-backs).
@@ -795,10 +784,7 @@ final class PgoSplitterEmitter {
             boolean isResidentChunk0,
             InstructionAdapter asm) {
         var blk = cfg.blocks[blockId];
-        Set<Integer> insideBlocks = new HashSet<>();
-        for (int b : result.chunks[chunkId].blocks) {
-            insideBlocks.add(b);
-        }
+        Set<Integer> insideBlocks = chunkBlockSet(chunkId);
         if (blk.entryLabel < 0) {
             asm.mark(blockLabels[blockId]);
         }
@@ -831,8 +817,7 @@ final class PgoSplitterEmitter {
                                 asm.goTo(labels.get(targetLbl));
                             }
                         } else if (targetBlk != null) {
-                            Label stub =
-                                    externalStubs.computeIfAbsent(targetBlk, k -> new Label());
+                            Label stub = externalStubs.computeIfAbsent(targetBlk, k -> new Label());
                             asm.goTo(stub);
                         }
                         break;
@@ -869,8 +854,7 @@ final class PgoSplitterEmitter {
                             } else {
                                 asm.ifeq(notTaken);
                             }
-                            Label stub =
-                                    externalStubs.computeIfAbsent(targetBlk, k -> new Label());
+                            Label stub = externalStubs.computeIfAbsent(targetBlk, k -> new Label());
                             asm.goTo(stub);
                             asm.mark(notTaken);
                         }
@@ -901,7 +885,8 @@ final class PgoSplitterEmitter {
                                             ? externalStubs.computeIfAbsent(tb, k -> new Label())
                                             : labels.get(t);
                                 };
-                        if (options.sparseSwitchLowering() && SparseSwitchEmitter.shouldLower(ins)) {
+                        if (options.sparseSwitchLowering()
+                                && SparseSwitchEmitter.shouldLower(ins)) {
                             Map<Long, Long> targetCounts = null;
                             if (profile != null) {
                                 targetCounts = new LinkedHashMap<>();
@@ -983,14 +968,27 @@ final class PgoSplitterEmitter {
 
     // ==================== Low-level Frame & Return Helpers ====================
 
+    @SuppressWarnings("unchecked")
+    private Set<Integer> chunkBlockSet(int chunkId) {
+        if (chunkBlockSets == null) {
+            chunkBlockSets = new Set[result.chunks.length];
+        }
+        Set<Integer> set = chunkBlockSets[chunkId];
+        if (set == null) {
+            set = new HashSet<>();
+            for (int b : result.chunks[chunkId].blocks) {
+                set.add(b);
+            }
+            chunkBlockSets[chunkId] = set;
+        }
+        return set;
+    }
+
     private boolean emitTryCatchForChunk(int chunkId, InstructionAdapter asm) {
         if (cfg.leadingTryCatchCount == 0) {
             return false;
         }
-        Set<Integer> insideBlocks = new HashSet<>();
-        for (int b : result.chunks[chunkId].blocks) {
-            insideBlocks.add(b);
-        }
+        Set<Integer> insideBlocks = chunkBlockSet(chunkId);
         boolean emitted = false;
         for (int i = 0; i < cfg.leadingTryCatchCount; i++) {
             var ins = cfg.instructions.get(i);
@@ -1008,10 +1006,7 @@ final class PgoSplitterEmitter {
             if (c == ownChunkId) {
                 continue;
             }
-            Set<Integer> otherBlocks = new HashSet<>();
-            for (int b : result.chunks[c].blocks) {
-                otherBlocks.add(b);
-            }
+            Set<Integer> otherBlocks = chunkBlockSet(c);
             if (otherBlocks.contains(blockId)) {
                 continue;
             }

@@ -173,20 +173,27 @@ public final class PgoBench {
             if (p != null && !p.isEmpty()) {
                 b.withExecutionProfile(run.endive.compiler.ExecutionProfile.load(Path.of(p)));
             }
-            b.withInlineLimit(Integer.getInteger("pgo.inlineLimit", 0));
-            b.withInlineHeat(Double.parseDouble(System.getProperty("pgo.inlineHeat", "0.01")));
-            b.withMaxMemorySites(Integer.getInteger("pgo.maxMemSites", 0));
-            b.withDispatchHubThreading(Boolean.getBoolean("pgo.hub"));
-            b.withResidentHotChunk(Boolean.parseBoolean(System.getProperty("pgo.resident", "true")));
-            b.withColdChunkLimit(Integer.getInteger("pgo.coldLimit", 48000));
-            b.withHugeMethodLimit(Integer.getInteger("pgo.hugeLimit", 8000));
-            b.withExitSpecificStoreBacks(
-                    Boolean.parseBoolean(System.getProperty("pgo.exitStores", "true")));
-            b.withPerEntryLoads(Boolean.parseBoolean(System.getProperty("pgo.perEntry", "true")));
-            b.withSparseSwitchLowering(
-                    Boolean.parseBoolean(System.getProperty("pgo.sparse", "true")));
-            b.withColdDmlSplitting(Boolean.getBoolean("pgo.coldDml"));
+            // Only knobs given as -Dpgo.* override the tree's own MethodSplittingOptions defaults
+            // (so "pgo" mode measures each tree's defaults).
+            if (has("pgo.inlineLimit")) b.withInlineLimit(Integer.getInteger("pgo.inlineLimit"));
+            if (has("pgo.inlineHeat")) b.withInlineHeat(Double.parseDouble(System.getProperty("pgo.inlineHeat")));
+            if (has("pgo.maxMemSites")) b.withMaxMemorySites(Integer.getInteger("pgo.maxMemSites"));
+            if (has("pgo.hub")) b.withDispatchHubThreading(Boolean.getBoolean("pgo.hub"));
+            if (has("pgo.resident")) b.withResidentHotChunk(Boolean.getBoolean("pgo.resident"));
+            if (has("pgo.coldLimit")) b.withColdChunkLimit(Integer.getInteger("pgo.coldLimit"));
+            if (has("pgo.hugeLimit")) b.withHugeMethodLimit(Integer.getInteger("pgo.hugeLimit"));
+            if (has("pgo.exitStores")) b.withExitSpecificStoreBacks(Boolean.getBoolean("pgo.exitStores"));
+            if (has("pgo.perEntry")) b.withPerEntryLoads(Boolean.getBoolean("pgo.perEntry"));
+            if (has("pgo.sparse")) b.withSparseSwitchLowering(Boolean.getBoolean("pgo.sparse"));
+            if (has("pgo.coldDml")) b.withColdDmlSplitting(Boolean.getBoolean("pgo.coldDml"));
+            // Only exists on trees after the 2026-11-27 fixes; resolved lazily, so older trees
+            // still link as long as the property is not set.
+            if (has("pgo.coldExitSharing")) b.withColdExitSharing(Boolean.getBoolean("pgo.coldExitSharing"));
             return MachineFactoryCompiler.builder(module).withMethodSplitting(b.build()).compile();
+        }
+
+        static boolean has(String key) {
+            return System.getProperty(key) != null;
         }
 
         static void profile(WasmModule module, String sets, String outPath) throws Exception {

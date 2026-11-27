@@ -12,7 +12,13 @@ public final class MethodSplittingOptions {
 
     private static final int DEFAULT_HUGE_METHOD_LIMIT =
             Math.min(Integer.getInteger("endive.hugeMethodLimit", 8000), 48000);
-    private static final int DEFAULT_COLD_CHUNK_LIMIT = 48000;
+    // Cold chunks above HotSpot's HugeMethodLimit (8000 B) are never JIT-compiled, so a cold chunk
+    // that turns hot under a different input would stay interpreted forever. Keeping cold chunks
+    // at the same 8 KB limit costs nothing with a matching profile and removes that cliff.
+    private static final int DEFAULT_COLD_CHUNK_LIMIT = 8000;
+    // Hot chunks plus everything C2 inlines into them must fit C2's DesiredMethodLimit (8000 B);
+    // 7000 leaves room for the memory/global helpers of the hottest blocks.
+    private static final int DEFAULT_INLINE_LIMIT = 7000;
 
     private final boolean enabled;
     private final int hugeMethodLimit;
@@ -27,6 +33,7 @@ public final class MethodSplittingOptions {
     private final boolean sparseSwitchLowering;
     private final boolean dispatchHubThreading;
     private final boolean coldDmlSplitting;
+    private final boolean coldExitSharing;
     private final ExecutionProfile executionProfile;
 
     private MethodSplittingOptions(
@@ -43,6 +50,7 @@ public final class MethodSplittingOptions {
             boolean sparseSwitchLowering,
             boolean dispatchHubThreading,
             boolean coldDmlSplitting,
+            boolean coldExitSharing,
             ExecutionProfile executionProfile) {
         this.enabled = enabled;
         this.hugeMethodLimit = hugeMethodLimit;
@@ -57,6 +65,7 @@ public final class MethodSplittingOptions {
         this.sparseSwitchLowering = sparseSwitchLowering;
         this.dispatchHubThreading = dispatchHubThreading;
         this.coldDmlSplitting = coldDmlSplitting;
+        this.coldExitSharing = coldExitSharing;
         this.executionProfile = executionProfile;
     }
 
@@ -124,6 +133,15 @@ public final class MethodSplittingOptions {
         return coldDmlSplitting;
     }
 
+    /**
+     * Whether chunk exits that the profile shows as (nearly) never taken share the chunk's union
+     * store-back tail instead of getting an exit-specific store set. Only has an effect with an
+     * {@link #executionProfile()} and {@link #exitSpecificStoreBacks()}.
+     */
+    public boolean coldExitSharing() {
+        return coldExitSharing;
+    }
+
     public ExecutionProfile executionProfile() {
         return executionProfile;
     }
@@ -143,6 +161,7 @@ public final class MethodSplittingOptions {
                 .withSparseSwitchLowering(sparseSwitchLowering)
                 .withDispatchHubThreading(dispatchHubThreading)
                 .withColdDmlSplitting(coldDmlSplitting)
+                .withColdExitSharing(coldExitSharing)
                 .withExecutionProfile(executionProfile);
     }
 
@@ -169,6 +188,7 @@ public final class MethodSplittingOptions {
                 + (sparseSwitchLowering ? 1 : 0)
                 + (dispatchHubThreading ? 1 : 0)
                 + (coldDmlSplitting ? 1 : 0)
+                + (coldExitSharing ? 1 : 0)
                 + "-"
                 + (executionProfile != null ? executionProfile.fingerprint() : "noprofile");
     }
@@ -195,6 +215,7 @@ public final class MethodSplittingOptions {
                 && sparseSwitchLowering == other.sparseSwitchLowering
                 && dispatchHubThreading == other.dispatchHubThreading
                 && coldDmlSplitting == other.coldDmlSplitting
+                && coldExitSharing == other.coldExitSharing
                 && Objects.equals(
                         executionProfile != null ? executionProfile.fingerprint() : null,
                         other.executionProfile != null
@@ -218,6 +239,7 @@ public final class MethodSplittingOptions {
                 sparseSwitchLowering,
                 dispatchHubThreading,
                 coldDmlSplitting,
+                coldExitSharing,
                 executionProfile != null ? executionProfile.fingerprint() : null);
     }
 
@@ -225,7 +247,7 @@ public final class MethodSplittingOptions {
         private boolean enabled = true;
         private int hugeMethodLimit = DEFAULT_HUGE_METHOD_LIMIT;
         private int coldChunkLimit = DEFAULT_COLD_CHUNK_LIMIT;
-        private int inlineLimit;
+        private int inlineLimit = DEFAULT_INLINE_LIMIT;
         private double inlineHeat = 0.01;
         private int maxMemorySites;
         private boolean residentHotChunk = true;
@@ -233,8 +255,9 @@ public final class MethodSplittingOptions {
         private boolean perEntryLoads = true;
         private int maxChainedEntries = 4;
         private boolean sparseSwitchLowering = true;
-        private boolean dispatchHubThreading;
+        private boolean dispatchHubThreading = true;
         private boolean coldDmlSplitting;
+        private boolean coldExitSharing = true;
         private ExecutionProfile executionProfile;
 
         private Builder() {}
@@ -253,6 +276,12 @@ public final class MethodSplittingOptions {
             return this;
         }
 
+        /**
+         * Byte budget for packed observed-cold chunks (0 = same as {@code hugeMethodLimit}).
+         * Default 8000. Every chunk is additionally capped at 32000 B by the planner, because
+         * methods above 32 KB need {@code goto_w} branches that ASM's rewrite cannot always
+         * handle.
+         */
         public Builder withColdChunkLimit(int coldChunkLimit) {
             if (coldChunkLimit != 0 && (coldChunkLimit < 1024 || coldChunkLimit > 60000)) {
                 throw new IllegalArgumentException(
@@ -262,6 +291,10 @@ public final class MethodSplittingOptions {
             return this;
         }
 
+        /**
+         * C2 inline budget for hot chunks: estimated chunk bytes plus a flat inline charge per
+         * memory/global access (0 = off). Default 7000.
+         */
         public Builder withInlineLimit(int inlineLimit) {
             if (inlineLimit != 0 && (inlineLimit < 1000 || inlineLimit > 8000)) {
                 throw new IllegalArgumentException(
@@ -273,8 +306,7 @@ public final class MethodSplittingOptions {
 
         public Builder withInlineHeat(double inlineHeat) {
             if (inlineHeat < 0.0 || inlineHeat > 1.0) {
-                throw new IllegalArgumentException(
-                        "inlineHeat must be in 0.0..1.0: " + inlineHeat);
+                throw new IllegalArgumentException("inlineHeat must be in 0.0..1.0: " + inlineHeat);
             }
             this.inlineHeat = inlineHeat;
             return this;
@@ -317,6 +349,11 @@ public final class MethodSplittingOptions {
             return this;
         }
 
+        /**
+         * Replicates the dispatch hub (hottest multi-target {@code br_table}) and its short fetch
+         * path into hot chunks that branch toward it, so handler chunks return to the hub without
+         * a chunk crossing. Default true.
+         */
         public Builder withDispatchHubThreading(boolean dispatchHubThreading) {
             this.dispatchHubThreading = dispatchHubThreading;
             return this;
@@ -324,6 +361,12 @@ public final class MethodSplittingOptions {
 
         public Builder withColdDmlSplitting(boolean coldDmlSplitting) {
             this.coldDmlSplitting = coldDmlSplitting;
+            return this;
+        }
+
+        /** See {@link MethodSplittingOptions#coldExitSharing()}. Default true. */
+        public Builder withColdExitSharing(boolean coldExitSharing) {
+            this.coldExitSharing = coldExitSharing;
             return this;
         }
 
@@ -347,6 +390,7 @@ public final class MethodSplittingOptions {
                     sparseSwitchLowering,
                     dispatchHubThreading,
                     coldDmlSplitting,
+                    coldExitSharing,
                     executionProfile);
         }
     }
