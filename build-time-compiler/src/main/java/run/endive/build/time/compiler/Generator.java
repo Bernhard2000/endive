@@ -65,9 +65,7 @@ public class Generator {
         var module = Parser.parse(config.wasmFile());
         var machineName = config.name() + "Machine";
         ExecutionProfile profile =
-                config.profileFile() != null
-                        ? ExecutionProfile.load(config.profileFile())
-                        : null;
+                config.profileFile() != null ? ExecutionProfile.load(config.profileFile()) : null;
         MethodSplittingOptions splittingOptions =
                 config.methodSplitting()
                         ? MethodSplittingOptions.builder()

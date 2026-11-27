@@ -23,19 +23,19 @@ public class ProfileCollectorTest {
     public void collectsExactLoopBranchAndSwitchCounts() {
         String wat =
                 "(module\n"
-                    + "  (func (export \"run\") (param $n i32) (param $sel i32) (result i32)\n"
-                    + "    (local $i i32) (local $acc i32)\n"
-                    + "    (loop $L\n"
-                    + "      (block $B2\n"
-                    + "        (block $B1\n"
-                    + "          (block $B0\n"
-                    + "            (br_table $B0 $B1 $B2 (local.get $sel)))\n"
-                    + "          (local.set $acc (i32.add (local.get $acc) (i32.const 10)))\n"
-                    + "          (br $B2))\n"
-                    + "        (local.set $acc (i32.add (local.get $acc) (i32.const 100))))\n"
-                    + "      (local.set $i (i32.add (local.get $i) (i32.const 1)))\n"
-                    + "      (br_if $L (i32.lt_s (local.get $i) (local.get $n))))\n"
-                    + "    (local.get $acc)))";
+                        + "  (func (export \"run\") (param $n i32) (param $sel i32) (result i32)\n"
+                        + "    (local $i i32) (local $acc i32)\n"
+                        + "    (loop $L\n"
+                        + "      (block $B2\n"
+                        + "        (block $B1\n"
+                        + "          (block $B0\n"
+                        + "            (br_table $B0 $B1 $B2 (local.get $sel)))\n"
+                        + "          (local.set $acc (i32.add (local.get $acc) (i32.const 10)))\n"
+                        + "          (br $B2))\n"
+                        + "        (local.set $acc (i32.add (local.get $acc) (i32.const 100))))\n"
+                        + "      (local.set $i (i32.add (local.get $i) (i32.const 1)))\n"
+                        + "      (br_if $L (i32.lt_s (local.get $i) (local.get $n))))\n"
+                        + "    (local.get $acc)))";
         var module = Parser.parse(Wat2Wasm.parse(wat));
         var collector = new ProfileCollector(ProfileCollector.Scope.ALL_FUNCTIONS);
         var factory =
@@ -97,7 +97,6 @@ public class ProfileCollectorTest {
     public void mergeRejectsDifferentDigests() {
         var p1 = new ExecutionProfile("digestA", java.util.Map.of());
         var p2 = new ExecutionProfile("digestB", java.util.Map.of());
-        assertThrows(
-                IllegalArgumentException.class, () -> ExecutionProfile.merge(List.of(p1, p2)));
+        assertThrows(IllegalArgumentException.class, () -> ExecutionProfile.merge(List.of(p1, p2)));
     }
 }

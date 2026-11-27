@@ -30,7 +30,8 @@ final class ProfileInstrumenter {
         final SplitterCfg cfg;
         final int entryCounterSlot;
         final int blockCounterBase;
-        final Map<Long, Integer> edgeCounterSlot; // packed (fromBlock << 32) | (toBlock & 0xffffffffL)
+        final Map<Long, Integer>
+                edgeCounterSlot; // packed (fromBlock << 32) | (toBlock & 0xffffffffL)
 
         FunctionPlan(
                 SplitterCfg cfg,
@@ -138,16 +139,12 @@ final class ProfileInstrumenter {
                 COUNTERS_DESC,
                 null,
                 null);
-        var clinit =
-                classWriter.visitMethod(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+        var clinit = classWriter.visitMethod(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
         var asm = new InstructionAdapter(clinit);
         clinit.visitCode();
         asm.iconst(collectorId);
         asm.invokestatic(
-                Type.getInternalName(ProfileRegistry.class),
-                "getCounters",
-                "(I)[J",
-                false);
+                Type.getInternalName(ProfileRegistry.class), "getCounters", "(I)[J", false);
         asm.putstatic(internalMainClass, COUNTERS_FIELD, COUNTERS_DESC);
         asm.areturn(org.objectweb.asm.Type.VOID_TYPE);
         clinit.visitMaxs(0, 0);
@@ -226,10 +223,7 @@ final class ProfileInstrumenter {
 
     /** Emits a whole instrumented function (when not split). */
     static void emitInstrumentedFunction(
-            Context ctx,
-            String mainInternalClassName,
-            FunctionPlan plan,
-            InstructionAdapter asm) {
+            Context ctx, String mainInternalClassName, FunctionPlan plan, InstructionAdapter asm) {
         var instructions = plan.cfg.instructions;
         var type = ctx.getType();
         var body = ctx.getBody();
@@ -274,15 +268,7 @@ final class ProfileInstrumenter {
                 emitCounterIncrement(asm, countersSlot, plan.blockSlot(b));
             }
             emitInstrumentedControlOrInstruction(
-                    ctx,
-                    plan,
-                    b,
-                    i,
-                    ins,
-                    countersSlot,
-                    labels,
-                    visitedTargets,
-                    asm);
+                    ctx, plan, b, i, ins, countersSlot, labels, visitedTargets, asm);
         }
     }
 
@@ -303,8 +289,7 @@ final class ProfileInstrumenter {
                 case IFNE:
                     {
                         Integer targetBlk = plan.cfg.labelBlock.get(ins.operand(0));
-                        int takenSlot =
-                                targetBlk != null ? plan.edgeSlot(blockId, targetBlk) : -1;
+                        int takenSlot = targetBlk != null ? plan.edgeSlot(blockId, targetBlk) : -1;
                         int fallSlot =
                                 (insIdx == blk.endIdx - 1 && blockId + 1 < plan.cfg.blocks.length)
                                         ? plan.edgeSlot(blockId, blockId + 1)

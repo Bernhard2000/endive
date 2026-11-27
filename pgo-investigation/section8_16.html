@@ -69,7 +69,7 @@ SQLite 3 / 0 (func&nbsp;77, 542, 1005; 1005 now succeeds on the second rung), Qu
   </tbody>
 </table>
 <p><small>Raw lines: <code>results/qjs_sqlite_coldrung.txt</code> (&sect;8.15 column from <code>results/fixes_final.txt</code>). All arms produced identical guest output. QuickJS forks differ by up to 7% (42.16 vs 39.16), so QuickJS differences
-below that are noise. On QuickJS, PGO and no-profile are equal; on SQLite the profile is worth 9%.</small></p>
+below that are noise. On QuickJS, PGO and no-profile are equal; on SQLite the two forks above show a 9% gain over the single no-profile fork, though later 5-fork runs in <a href="#s8-18-exp">&sect;8.18</a> revealed that SQLite on this branch can be bimodal between JVMs (~540 vs ~670&nbsp;ms), so that 9% figure carries a bimodality caveat.</small></p>
 
 <h4>What else was tried</h4>
 <table>

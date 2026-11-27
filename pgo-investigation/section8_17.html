@@ -20,7 +20,7 @@ Binaryen-only feature was checked against an Endive measurement, not taken on tr
         <td><span class="badge drop">not as default</span></td></tr>
     <tr><td><strong>PGO hot inlining</strong> (<code>--pgo-hot-inline</code>)</td>
         <td>C2 inlines only 5% (QJS) / 3.6% (SQLite) of Wasm&rarr;Wasm call sites; i8080&rsquo;s 95-byte memory helper func_15 (28% of the run) is refused as &ldquo;already compiled into a big method&rdquo;.
-            Removing those refusals with JVM flags makes things worse: <code>InlineSmallCode=10000</code> i8080 1,251&rarr;1,333&nbsp;ms, SQLite/QJS/Lua unchanged; adding <code>MaxInlineSize=100</code> i8080 1,706, SQLite 668 (+25%).
+            Removing those refusals with JVM flags makes things worse on i8080 and Lua: <code>InlineSmallCode=10000</code> i8080 1,251&rarr;1,333&nbsp;ms, SQLite/QJS/Lua unchanged (531 / 40.1 / 6.94&nbsp;ms); adding <code>MaxInlineSize=100</code> i8080 1,706 (+36%), Lua 7.49 (+6.5%), QJS 39.15 (&minus;2.8%), SQLite 668 (+25%, though single-fork &mdash; 668&nbsp;ms matches SQLite&rsquo;s ~670&nbsp;ms bimodal high mode seen without flags in <a href="#s8-18-exp">&sect;8.18</a>, so only i8080&rsquo;s regression is clean).
             More inlining spends C2&rsquo;s 8&nbsp;KB budget that the memory helpers need (<code>results/inline_flags.txt</code>).</td>
         <td><span class="badge drop">not worth it</span> on HotSpot.</td></tr>
     <tr><td><strong>Indirect-call isolation</strong> (keep helper signatures out of <code>call_indirect</code> bridges)</td>

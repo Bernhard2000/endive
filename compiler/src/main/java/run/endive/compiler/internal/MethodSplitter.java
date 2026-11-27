@@ -77,11 +77,12 @@ final class MethodSplitter {
         final boolean resident;
         // Decision record (compiler/METHOD_SPLITTING.md, "Decision report"): which planner built
         // this plan, the hot budget it was built at, why a PGO-planned trampoline was not used,
-        // and the hot footprint of the profiled function.
+        // per-chunk bytecode sizes, and the hot footprint of the profiled function.
         String planner = "";
         int rungBudget = -1;
         String fallbackReason;
         int hotFootprint = -1;
+        int[] chunkSizes;
 
         private Plan(
                 int totalSize,
@@ -114,6 +115,21 @@ final class MethodSplitter {
 
         int chunkCount() {
             return pgoResult != null ? pgoResult.chunks.length : starts.length;
+        }
+    }
+
+    /** Details recorded when an over-limit function could not be split by any planner. */
+    static final class PlanFailure {
+        final int totalSize;
+        final boolean profiled;
+        final int hotFootprint;
+        final String reason;
+
+        PlanFailure(int totalSize, boolean profiled, int hotFootprint, String reason) {
+            this.totalSize = totalSize;
+            this.profiled = profiled;
+            this.hotFootprint = hotFootprint;
+            this.reason = reason;
         }
     }
 
@@ -197,6 +213,15 @@ final class MethodSplitter {
             Context frameCtx,
             List<CompilerInstruction> instructions,
             MethodSplittingOptions options) {
+        return plan(ctx, frameCtx, instructions, options, null);
+    }
+
+    static Plan plan(
+            Context ctx,
+            Context frameCtx,
+            List<CompilerInstruction> instructions,
+            MethodSplittingOptions options,
+            PlanFailure[] failureOut) {
         if (!options.enabled()) {
             return null;
         }
@@ -275,20 +300,36 @@ final class MethodSplitter {
                                 options,
                                 funcProfile,
                                 false);
+                direct.chunkSizes = computeStartChunkSizes(starts, cfg.instructionEndSizes);
                 return describe(direct, "direct", cfg, funcProfile, instructions.size(), null);
             }
         }
 
         if (frameCtx == null) {
-            return overHugeLimit
-                    ? describe(
-                            splitter.planTrampoline(cfg.totalBytes, branches, null, null),
-                            "structural-trampoline",
-                            cfg,
-                            funcProfile,
-                            instructions.size(),
-                            null)
-                    : null;
+            if (!overHugeLimit) {
+                return null;
+            }
+            Plan structural = splitter.planTrampoline(cfg.totalBytes, branches, null, null);
+            if (structural != null) {
+                structural.chunkSizes =
+                        computeStartChunkSizes(structural.starts, cfg.instructionEndSizes);
+                return describe(
+                        structural,
+                        "structural-trampoline",
+                        cfg,
+                        funcProfile,
+                        instructions.size(),
+                        null);
+            }
+            if (failureOut != null && failureOut.length > 0) {
+                failureOut[0] =
+                        new PlanFailure(
+                                cfg.totalBytes,
+                                funcProfile != null,
+                                hotFootprint(cfg, funcProfile, instructions.size(), 0.9),
+                                "structural trampoline failed");
+            }
+            return null;
         }
         var why = new StringBuilder();
         Plan pgoPlan =
@@ -304,15 +345,42 @@ final class MethodSplitter {
         if (pgoPlan != null) {
             return describe(pgoPlan, "trampoline", cfg, funcProfile, instructions.size(), null);
         }
-        return overHugeLimit
-                ? describe(
-                        splitter.planTrampoline(cfg.totalBytes, branches, null, null),
+        if (overHugeLimit) {
+            String reason = why.length() > 0 ? why.toString() : "no partition on any rung";
+            Plan structural = splitter.planTrampoline(cfg.totalBytes, branches, null, null);
+            if (structural != null) {
+                structural.chunkSizes =
+                        computeStartChunkSizes(structural.starts, cfg.instructionEndSizes);
+                return describe(
+                        structural,
                         "structural-trampoline",
                         cfg,
                         funcProfile,
                         instructions.size(),
-                        why.length() > 0 ? why.toString() : "no partition on any rung")
-                : null;
+                        reason);
+            }
+            if (failureOut != null && failureOut.length > 0) {
+                failureOut[0] =
+                        new PlanFailure(
+                                cfg.totalBytes,
+                                funcProfile != null,
+                                hotFootprint(cfg, funcProfile, instructions.size(), 0.9),
+                                reason + "; structural trampoline also failed");
+            }
+        }
+        return null;
+    }
+
+    private static int[] computeStartChunkSizes(int[] starts, int[] instructionEndSizes) {
+        int[] out = new int[starts.length];
+        int totalIns = instructionEndSizes.length;
+        for (int c = 0; c < starts.length; c++) {
+            int startIdx = starts[c];
+            int endIdx = c + 1 < starts.length ? starts[c + 1] : totalIns;
+            int prevBytes = startIdx > 0 ? instructionEndSizes[startIdx - 1] : 0;
+            out[c] = instructionEndSizes[endIdx - 1] - prevBytes;
+        }
+        return out;
     }
 
     private static Plan describe(
@@ -446,8 +514,15 @@ final class MethodSplitter {
                             why,
                             rungBudget,
                             rootSize > rootCap
-                                    ? "root" + mode + " " + rootSize + ">" + rootCap
-                                    : "resident helper " + helperSize + ">" + helperCap);
+                                    ? (resident
+                                            ? "root resident est "
+                                                    + res.chunks[0].estimatedBytes
+                                                    + " emitted "
+                                                    + rootSize
+                                                    + ">"
+                                                    + rootCap
+                                            : "driver emitted " + rootSize + ">" + rootCap)
+                                    : "resident helper emitted " + helperSize + ">" + helperCap);
                     continue;
                 }
                 boolean ok = true;
@@ -462,7 +537,9 @@ final class MethodSplitter {
                                         + " chunk "
                                         + c
                                         + mode
-                                        + " "
+                                        + " est "
+                                        + res.chunks[c].estimatedBytes
+                                        + " emitted "
                                         + sizes[c]
                                         + ">"
                                         + cap);
@@ -485,6 +562,14 @@ final class MethodSplitter {
                                     funcProfile,
                                     resident);
                     pgo.rungBudget = rungBudget;
+                    int[] chunkSizes = new int[numChunks];
+                    if (resident) {
+                        chunkSizes[0] = rootSize;
+                        System.arraycopy(sizes, 1, chunkSizes, 1, numChunks - 1);
+                    } else {
+                        System.arraycopy(sizes, 0, chunkSizes, 0, numChunks);
+                    }
+                    pgo.chunkSizes = chunkSizes;
                     return pgo;
                 }
             }
@@ -606,6 +691,14 @@ final class MethodSplitter {
             int limit) {
         if (funcProfile == null) {
             return planDirect(branches, limit);
+        }
+        int[] bStarts = new int[cfg.blocks.length];
+        for (int b = 0; b < cfg.blocks.length; b++) {
+            bStarts[b] = cfg.blocks[b].startIdx;
+        }
+        if (!funcProfile.matchesShape(instructions.size(), bStarts)) {
+            throw new IllegalArgumentException(
+                    "ExecutionProfile shape mismatch for funcId " + cfg.funcId);
         }
         Set<Integer> loopHeaders = new HashSet<>();
         for (int[] branch : branches) {

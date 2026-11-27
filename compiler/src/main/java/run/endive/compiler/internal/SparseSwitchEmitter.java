@@ -89,7 +89,8 @@ final class SparseSwitchEmitter {
                 }
                 uniqueHotKeys.sort(
                         Comparator.comparingLong(
-                                        (Integer k) -> targetCounts.getOrDefault(ins.operand(k), 0L))
+                                        (Integer k) ->
+                                                targetCounts.getOrDefault(ins.operand(k), 0L))
                                 .reversed()
                                 .thenComparingInt(k -> k));
                 int peelLimit = Math.min(MAX_PEELED_CASES, uniqueHotKeys.size());

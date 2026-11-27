@@ -308,7 +308,8 @@ public final class Compiler {
     // See compiler/METHOD_SPLITTING.md.
     private Map<Integer, MethodSplitter.Plan> planMethodSplits(MethodSplittingOptions options) {
         var plans = new HashMap<Integer, MethodSplitter.Plan>();
-        var report = new StringBuilder();
+        String reportPath = System.getProperty(METHOD_SPLIT_REPORT_PROPERTY);
+        var report = (reportPath != null && !reportPath.isEmpty()) ? new StringBuilder() : null;
         int funcCount = module.functionSection().functionCount();
         for (int i = 0; i < funcCount; i++) {
             int funcId = functionImports + i;
@@ -320,23 +321,36 @@ public final class Compiler {
             var analysis = analyzer.analyze(funcId);
             var ctx = newContext(funcId, type, body, analysis, "measure", false);
             var frameCtx = newContext(funcId, type, body, analysis, "measure", true);
-            var plan = MethodSplitter.plan(ctx, frameCtx, analysis.instructions(), options);
-            if (plan == null) {
-                continue;
-            }
-            plans.put(funcId, plan);
+            var failure = new MethodSplitter.PlanFailure[1];
+            var plan =
+                    MethodSplitter.plan(ctx, frameCtx, analysis.instructions(), options, failure);
             String name =
                     module.nameSection() != null
                             ? module.nameSection().nameOfFunction(funcId)
                             : null;
-            if (interpreterFallback != InterpreterFallback.SILENT) {
-                String functionDescription = "WASM function index: " + funcId;
-                if (name != null) {
-                    functionDescription += String.format(" (name: %s)", name);
+            if (plan == null) {
+                if (failure[0] != null) {
+                    if (interpreterFallback != InterpreterFallback.SILENT) {
+                        System.err.println(
+                                "Info: "
+                                        + functionDescription(funcId, name)
+                                        + " compiled to "
+                                        + failure[0].totalSize
+                                        + " bytes of JVM bytecode and could not be split ("
+                                        + failure[0].reason
+                                        + ").");
+                    }
+                    if (report != null) {
+                        appendUnsplitDecision(report, funcId, name, failure[0]);
+                    }
                 }
+                continue;
+            }
+            plans.put(funcId, plan);
+            if (interpreterFallback != InterpreterFallback.SILENT) {
                 System.err.println(
                         "Info: "
-                                + functionDescription
+                                + functionDescription(funcId, name)
                                 + " compiled to "
                                 + plan.totalSize
                                 + " bytes of JVM bytecode, split into "
@@ -352,14 +366,28 @@ public final class Compiler {
                                         ? " The PGO trampoline did not fit: " + plan.fallbackReason
                                         : ""));
             }
-            appendSplitDecision(report, funcId, name, plan);
+            if (report != null) {
+                appendSplitDecision(report, funcId, name, plan);
+            }
         }
-        writeSplitReport(report);
+        if (report != null) {
+            writeSplitReport(reportPath, report);
+        }
         return plans;
+    }
+
+    private static String functionDescription(int funcId, String name) {
+        String functionDescription = "WASM function index: " + funcId;
+        if (name != null) {
+            functionDescription += String.format(" (name: %s)", name);
+        }
+        return functionDescription;
     }
 
     /** System property naming a file that receives one JSON line per split function. */
     public static final String METHOD_SPLIT_REPORT_PROPERTY = "endive.methodSplitReport";
+
+    private static final Object SPLIT_REPORT_LOCK = new Object();
 
     private static void appendSplitDecision(
             StringBuilder out, int funcId, String name, MethodSplitter.Plan plan) {
@@ -383,6 +411,16 @@ public final class Compiler {
         out.append(",\"profiled\":").append(plan.funcProfile != null);
         out.append(",\"chunks\":").append(chunks);
         out.append(",\"hot_chunks\":").append(hot);
+        out.append(",\"chunk_bytes\":[");
+        if (plan.chunkSizes != null) {
+            for (int c = 0; c < plan.chunkSizes.length; c++) {
+                if (c > 0) {
+                    out.append(',');
+                }
+                out.append(plan.chunkSizes[c]);
+            }
+        }
+        out.append(']');
         out.append(",\"resident\":").append(plan.resident);
         out.append(",\"rung\":").append(plan.rungBudget);
         out.append(",\"hot_footprint\":").append(plan.hotFootprint);
@@ -392,6 +430,27 @@ public final class Compiler {
         } else {
             jsonString(out, plan.fallbackReason);
         }
+        out.append("}\n");
+    }
+
+    private static void appendUnsplitDecision(
+            StringBuilder out, int funcId, String name, MethodSplitter.PlanFailure failure) {
+        out.append("{\"func\":").append(funcId);
+        if (name != null) {
+            out.append(",\"name\":");
+            jsonString(out, name);
+        }
+        out.append(",\"bytes\":").append(failure.totalSize);
+        out.append(",\"planner\":\"none\"");
+        out.append(",\"profiled\":").append(failure.profiled);
+        out.append(",\"chunks\":0");
+        out.append(",\"hot_chunks\":0");
+        out.append(",\"chunk_bytes\":[]");
+        out.append(",\"resident\":false");
+        out.append(",\"rung\":-1");
+        out.append(",\"hot_footprint\":").append(failure.hotFootprint);
+        out.append(",\"fallback\":");
+        jsonString(out, failure.reason);
         out.append("}\n");
     }
 
@@ -410,21 +469,27 @@ public final class Compiler {
         out.append('"');
     }
 
-    private static void writeSplitReport(StringBuilder report) {
-        String path = System.getProperty(METHOD_SPLIT_REPORT_PROPERTY);
-        if (path == null || path.isEmpty() || report.length() == 0) {
+    private static void writeSplitReport(String path, StringBuilder report) {
+        if (report.length() == 0) {
             return;
         }
-        try {
-            java.nio.file.Files.writeString(
-                    java.nio.file.Path.of(path),
-                    report,
-                    java.nio.charset.StandardCharsets.UTF_8,
-                    java.nio.file.StandardOpenOption.CREATE,
-                    java.nio.file.StandardOpenOption.APPEND);
-        } catch (java.io.IOException e) {
-            throw new java.io.UncheckedIOException(
-                    "cannot write " + METHOD_SPLIT_REPORT_PROPERTY + " " + path, e);
+        synchronized (SPLIT_REPORT_LOCK) {
+            try {
+                var file = java.nio.file.Path.of(path);
+                var parent = file.toAbsolutePath().getParent();
+                if (parent != null) {
+                    java.nio.file.Files.createDirectories(parent);
+                }
+                java.nio.file.Files.writeString(
+                        file,
+                        report,
+                        java.nio.charset.StandardCharsets.UTF_8,
+                        java.nio.file.StandardOpenOption.CREATE,
+                        java.nio.file.StandardOpenOption.APPEND);
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(
+                        "cannot write " + METHOD_SPLIT_REPORT_PROPERTY + " " + path, e);
+            }
         }
     }
 

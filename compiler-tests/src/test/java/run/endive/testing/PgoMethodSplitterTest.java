@@ -830,9 +830,13 @@ public class PgoMethodSplitterTest {
                 .export("run")
                 .apply(0, 200);
         ExecutionProfile profile = collector.snapshot();
-        Path report = tempDir.resolve("split-report.jsonl");
+        Path report = tempDir.resolve("nested/split-report.jsonl");
         String previous = System.getProperty(Compiler.METHOD_SPLIT_REPORT_PROPERTY);
         System.setProperty(Compiler.METHOD_SPLIT_REPORT_PROPERTY, report.toString());
+        var errBytes = new java.io.ByteArrayOutputStream();
+        var prevErr = System.err;
+        System.setErr(
+                new java.io.PrintStream(errBytes, true, java.nio.charset.StandardCharsets.UTF_8));
         try {
             for (ExecutionProfile p : new ExecutionProfile[] {profile, null}) {
                 var opts =
@@ -846,7 +850,30 @@ public class PgoMethodSplitterTest {
                         .withMethodSplitting(opts)
                         .compile();
             }
+            // Trigger a real PGO -> structural-trampoline fallback: >8 KB total with ~1.1 KB
+            // basic blocks and a 700 B PGO chunk limit, so every PGO rung overruns its cap while
+            // the structural trampoline still splits cleanly under the 8 KB JVM limit.
+            WasmModule fallbackMod = largeBlocksModule(12, 110, true, null);
+            MachineFactoryCompiler.builder(fallbackMod)
+                    .withInterpreterFallback(InterpreterFallback.WARN)
+                    .withMethodSplitting(
+                            MethodSplittingOptions.builder()
+                                    .withEnabled(true)
+                                    .withHugeMethodLimit(700)
+                                    .build())
+                    .compile();
+            // Trigger a direct split with a custom function name containing JSON-escaped chars.
+            WasmModule directMod = largeBlocksModule(12, 30, false, "f\"a\\b");
+            MachineFactoryCompiler.builder(directMod)
+                    .withInterpreterFallback(InterpreterFallback.WARN)
+                    .withMethodSplitting(
+                            MethodSplittingOptions.builder()
+                                    .withEnabled(true)
+                                    .withHugeMethodLimit(1200)
+                                    .build())
+                    .compile();
         } finally {
+            System.setErr(prevErr);
             if (previous == null) {
                 System.clearProperty(Compiler.METHOD_SPLIT_REPORT_PROPERTY);
             } else {
@@ -854,15 +881,18 @@ public class PgoMethodSplitterTest {
             }
         }
         var lines = java.nio.file.Files.readAllLines(report);
-        assertEquals(2, lines.size(), () -> "one decision per compile: " + lines);
+        assertEquals(4, lines.size(), () -> "one decision per compile: " + lines);
         String profiled = lines.get(0);
         String blind = lines.get(1);
+        String fallbackLine = lines.get(2);
+        String directLine = lines.get(3);
         // The frame-based PGO trampoline planned both; neither fell back to the structural
         // splitter (a silent fallback hid the cold-rung bug, pgo-splitting plan 8.16).
-        for (String line : lines) {
+        for (String line : new String[] {profiled, blind}) {
             assertTrue(line.contains("\"planner\":\"trampoline\""), line);
             assertTrue(line.contains("\"fallback\":null"), line);
             assertFalse(line.contains("\"rung\":-1"), line);
+            assertTrue(line.contains("\"chunk_bytes\":["), line);
         }
         assertTrue(profiled.contains("\"profiled\":true"), profiled);
         assertTrue(blind.contains("\"profiled\":false"), blind);
@@ -871,6 +901,76 @@ public class PgoMethodSplitterTest {
         int bytes = jsonInt(profiled, "bytes");
         // Two of 40 arms run: the hot code is a small part of the function.
         assertTrue(footprint > 0 && footprint < bytes / 2, profiled);
+
+        // Structural fallback records planner, rung=-1, per-rung est/emitted>cap reasons, and
+        // stderr Info: diagnostics.
+        assertTrue(fallbackLine.contains("\"planner\":\"structural-trampoline\""), fallbackLine);
+        assertTrue(fallbackLine.contains("\"rung\":-1"), fallbackLine);
+        assertTrue(fallbackLine.contains("\"fallback\":\"rung 636:"), fallbackLine);
+        assertTrue(fallbackLine.contains("est "), fallbackLine);
+        assertTrue(fallbackLine.contains("emitted "), fallbackLine);
+        assertTrue(fallbackLine.contains(">700"), fallbackLine);
+        assertTrue(fallbackLine.contains("\"chunk_bytes\":["), fallbackLine);
+        String stderr = errBytes.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(
+                stderr.contains("structural-trampoline")
+                        && stderr.contains("The PGO trampoline did not fit: rung 636:"),
+                stderr);
+
+        // Direct split records planner="direct", rung=-1, fallback=null, chunk_bytes, and escaped
+        // function name.
+        assertTrue(directLine.contains("\"planner\":\"direct\""), directLine);
+        assertTrue(directLine.contains("\"name\":\"f\\\"a\\\\b\""), directLine);
+        assertTrue(directLine.contains("\"rung\":-1"), directLine);
+        assertTrue(directLine.contains("\"fallback\":null"), directLine);
+        assertTrue(directLine.contains("\"chunk_bytes\":["), directLine);
+    }
+
+    private static WasmModule largeBlocksModule(
+            int blocks, int addsPerBlock, boolean forceTrampoline, String func0Name) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("(module (func (export \"run\") (param $x i32) (result i32)\n");
+        sb.append("  (local $acc i32)\n");
+        if (forceTrampoline) {
+            appendUnusedSlotLocals(sb);
+        }
+        sb.append("  (local.set $acc (local.get $x))\n");
+        for (int b = 0; b < blocks; b++) {
+            sb.append("  (if (i32.gt_s (local.get $acc) (i32.const ")
+                    .append(-100000 - b)
+                    .append(")) (then\n");
+            for (int k = 0; k < addsPerBlock; k++) {
+                sb.append("    (local.set $acc (i32.add (local.get $acc) (i32.const ")
+                        .append(b * addsPerBlock + k + 1)
+                        .append(")))\n");
+            }
+            sb.append("  ))\n");
+        }
+        sb.append("  (local.get $acc)))\n");
+        byte[] wasm = Wat2Wasm.parse(sb.toString());
+        if (func0Name != null) {
+            byte[] nameBytes = func0Name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            // Wasm custom section "name" (id 0), subsection 1 (function names): 1 entry, func 0.
+            int subLen = 1 + 1 + 1 + nameBytes.length;
+            int secLen = 1 + 4 + 1 + 1 + subLen;
+            var out = new java.io.ByteArrayOutputStream(wasm.length + 2 + secLen);
+            out.write(wasm, 0, wasm.length);
+            out.write(0x00);
+            out.write(secLen);
+            out.write(4);
+            out.write('n');
+            out.write('a');
+            out.write('m');
+            out.write('e');
+            out.write(0x01);
+            out.write(subLen);
+            out.write(0x01);
+            out.write(0x00);
+            out.write(nameBytes.length);
+            out.write(nameBytes, 0, nameBytes.length);
+            wasm = out.toByteArray();
+        }
+        return Parser.parse(wasm);
     }
 
     private static int jsonInt(String line, String key) {

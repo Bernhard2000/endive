@@ -32,7 +32,7 @@
     <tr><td><strong>Hot footprint predicts the value of PGO</strong> (&sect;8.16). Take the bytes plus inline demand of the blocks that cover 90% of block executions. Below ~8&nbsp;KB, PGO gained a lot (i8080 3.8&nbsp;KB 1.9&times;, binjgb 7.1&nbsp;KB 2.4&times;, SQLite fn&nbsp;1120 4.5&nbsp;KB 1.7&times;).
             Above ~25&nbsp;KB, blind &asymp; PGO (VDBE 62&nbsp;KB 1.07&times;, QuickJS fn&nbsp;297 84&nbsp;KB 1.16&times;).</td>
         <td>The trampoline report has per-node counts, bytes and inline charges, but no summary of how big the hot code is.</td>
-        <td><span class="badge done">worth porting</span> Cheap: one report field per function. <code>pgo_split.py</code> can use it to choose <code>@set</code> / <code>first-set</code> roots, and the thesis can use it to explain per-function results.</td></tr>
+        <td><span class="badge done">worth porting</span> Cheap: one report field per function. <code>pgo_split.py</code> can use it (paired with function execution share, since a cold/startup memory-dense function like QuickJS func&nbsp;14 can also have an 85&nbsp;KB per-function footprint) to choose <code>@set</code> / <code>first-set</code> roots, and the thesis can use it to explain per-function results.</td></tr>
     <tr><td><strong>Refusals must say which method overran</strong> (&sect;8.16, P8.1). Endive found its cold-rung bug only by comparing estimated and emitted size per chunk.</td>
         <td>Refusals are recorded (candidate outcome <code>overran</code>), unlike Endive&rsquo;s silent fallback. But the reason is always the generic &ldquo;emitted methods exceed the model budget&rdquo;, and the helpers are removed before their sizes reach the report.
             The top-level <code>verdict</code> describes the planned partition, so <code>el8-cold64.tr.json</code> says <code>"ok"</code> while <code>transform.applied</code> is <code>false</code>.</td>
@@ -68,7 +68,7 @@
 
 <h4 id="s8-18-exp">Quick experiments and what was implemented (2026-11-27)</h4>
 <p>Short local runs, as asked: one laptop, load-gated, 12&nbsp;s of guest time per arm, median of the last 7 invocations, one JVM per arm unless two values are given.
-Binaryen arms use SQLite with the <code>results/2026-11-03/pr270-h1</code> recipe (<code>trampoline@residual</code>, <code>-frame@auto</code>; functions <code>$54</code>, <code>$179</code> and <code>$630</code> get trampolined),
+Binaryen arms use SQLite with the <code>results/2026-11-03/pr270-h1</code> recipe (<code>trampoline@residual</code>, <code>-frame@auto</code>, <code>jvm-estimator@model</code> &mdash; direct <code>wasm-opt</code> via <code>b.sh</code>, not the exact Endive oracle via <code>pgo_split.py</code>; functions <code>$54</code>, <code>$179</code> and <code>$630</code> get trampolined),
 built with <code>fa6e51d3</code> plus the changes below. They are timed with Endive&rsquo;s own splitter off, on the Binaryen repo&rsquo;s vendored engine (<code>fec0cbf4</code> jars) and on this branch&rsquo;s tree.
 Every arm produced the same guest output. Lua is not in the table, because with the default Binaryen pipeline no Lua function reaches the trampoline (region enforcement already clears them).</p>
 <table>
@@ -76,36 +76,35 @@ Every arm produced the same guest output. Lua is not in the table, because with 
   <tbody>
     <tr><td>residual defaults</td><td class="num">873 / 837</td><td class="num">786 / 788</td><td>baseline</td></tr>
     <tr><td><code>-trampoline-inline-limit@7000</code></td><td class="num"><strong>651 / 644</strong></td><td class="num">629 / 630</td><td><span class="badge done">adopted</span> 1.25&ndash;1.32&times; faster</td></tr>
-    <tr><td>+ <code>-trampoline-threaded@1</code> (TR2b)</td><td class="num">&mdash;</td><td class="num">1,346</td><td><span class="badge drop">rejected</span> the threaded driver of <code>$179</code> is 9,309&nbsp;B &gt; 7,744 on 5 of 10 candidates, so it is emitted at rung 0.75</td></tr>
-    <tr><td><code>-trampoline-cold-limit@64552</code></td><td class="num">1,186</td><td class="num">1,081 / 1,066</td><td><span class="badge warn">1.37&ndash;1.39&times; slower</span> on its own profile: a 9.4&nbsp;KB cold piece of <code>$54</code> runs and stays interpreted</td></tr>
+    <tr><td>+ <code>-trampoline-threaded@1</code> (TR2b)</td><td class="num">&mdash;</td><td class="num">1,346</td><td><span class="badge drop">rejected</span> <strong>2.14&times; slower than <code>inline-limit@7000</code></strong> (1.71&times; vs baseline): <code>$54</code>&rsquo;s threaded tuple driver blew up to 19,068&nbsp;B &gt; 7,744, forcing <code>frame@auto</code> onto <code>shadow-stack</code> and disabling <code>inline-limit</code> (<code>shadow.inlineLimit=0</code>, 1,173 replicated blocks); <code>$179</code> also degraded <code>inline_heat</code> to 2.0 and emitted at rung 0.75 (driver 9,309&ndash;9,789&nbsp;B on 5 of 10 candidates). TR2b standalone or without fallback was not measured.</td></tr>
+    <tr><td><code>-trampoline-cold-limit@64552</code></td><td class="num">1,186</td><td class="num">1,081 / 1,066</td><td><span class="badge warn">1.36&ndash;1.39&times; slower</span> even on its own profile: packing 306 cold blocks of <code>$54</code> into one 11&nbsp;KB piece (<code>piece&nbsp;35</code>: 42 loads, 31 stores; 9.4&nbsp;KB emitted model) exceeded tuple signature caps (<code>max-params</code>/<code>max-results</code>), forcing <code>frame@auto</code> to fall back from <code>tuple</code> to <code>shadow-stack</code> on <code>$54</code> (which matches <code>shadow-stack</code>&rsquo;s ~1.39&times; overhead). Under profile mismatch, a 9.4&nbsp;KB cold piece would also stay interpreted (&sect;8.8).</td></tr>
     <tr><td><code>-trampoline-cold-limit@7000</code></td><td class="num">&mdash;</td><td class="num">805</td><td>neutral; the cold-rung failure did not trigger (cold pieces emit smaller than planned), so the rung scaling only prevents it</td></tr>
-    <tr><td>trampoline off</td><td class="num">&mdash;</td><td class="num">1,994</td><td rowspan="2">Skipping the trampoline for large-footprint functions leaves them above 8&nbsp;KB, so they run interpreted: 2.5&times; slower. Not an option for Binaryen.</td></tr>
+    <tr><td>trampoline off</td><td class="num">&mdash;</td><td class="num">1,994</td><td rowspan="2">Skipping the trampoline for large-footprint functions leaves them above 8&nbsp;KB, so they run interpreted: 2.5&times; slower vs baseline (3.1&times; vs <code>inline-limit@7000</code>). Not an option for Binaryen.</td></tr>
     <tr><td><code>@set</code> = only <code>$179</code> (small footprint) + inline limit</td><td class="num">&mdash;</td><td class="num">1,929</td></tr>
   </tbody>
 </table>
 <p><strong>Should Endive skip the PGO trampoline when the hot footprint is far above C2&rsquo;s budget?</strong> Tested by removing the profile of SQLite func&nbsp;77 (footprint 62&nbsp;KB; it is then planned profile-free) and of QuickJS func&nbsp;297 (84&nbsp;KB).
-SQLite on this branch is bimodal between JVMs (about 540 or 670&nbsp;ms), so five forks were run for SQLite:</p>
+SQLite on this branch turned out to be strongly bimodal between JVMs (about 540 or 670&nbsp;ms), so five forks were run for SQLite:</p>
 <ul>
-  <li>full profile: 540, 662, 667, 678, 688&nbsp;ms (median 667);</li>
-  <li>without the func-77 profile: 565, 568, 575, 698, 715&nbsp;ms (median 575);</li>
-  <li>no profile at all: 578, 603, 617, 636&nbsp;ms (median 610; four forks).</li>
+  <li>full profile: 540, 662, 667, 678, 688&nbsp;ms (median 667; 4/5 forks in the slow mode);</li>
+  <li>without the func-77 profile: 565, 568, 575, 698, 715&nbsp;ms (median 575; 2/5 in the slow mode);</li>
+  <li>no profile at all: 578, 603, 617, 636&nbsp;ms (median 610; four forks, 0/4 in the ~670&nbsp;ms mode).</li>
 </ul>
-<p>The best forks keep the &sect;8.16 order (full profile 540 &lt; no func-77 profile 565 &lt; no profile 578). The medians are dominated by which mode the JVM lands in. QuickJS Sieve: 38.98 vs 39.47&nbsp;ms (noise).
-Compile time changed by &le;&nbsp;0.3&nbsp;s. The structural fallback for func&nbsp;77 had already cost 4% in &sect;8.16. <strong>Verdict: no measurable gain, so Endive keeps the PGO trampoline for every function.</strong>
-The hot footprint stays a diagnostic in the decision report, not a planner switch. The bimodality itself is a methodology item: SQLite comparisons on this branch need &ge;&nbsp;5 forks.</p>
+<p>The medians are dominated by which mode the JVM lands in: although the single fast <code>pgo</code> fork keeps the &sect;8.16 order (540 &lt; 565 &lt; 578), 4 of 5 <code>pgo</code> forks landed in the ~670&nbsp;ms mode while 3 of 5 <code>no77</code> forks stayed fast, so <strong>the SQLite comparison is inconclusive</strong> until the bimodality is diagnosed (it also confounds single-fork SQLite timings such as &sect;8.17&rsquo;s 668&nbsp;ms). QuickJS Sieve: 38.98 vs 39.47&nbsp;ms (noise).
+Compile time changed by &le;&nbsp;0.3&nbsp;s. The structural fallback for func&nbsp;77 had cost 4% in &sect;8.16. <strong>Verdict: Endive keeps the PGO trampoline for every function as the conservative default,</strong> leaving hot footprint as a diagnostic in the decision report rather than a planner switch. Note also that <code>hot_footprint</code> is relative to each function&rsquo;s own block executions (QuickJS func&nbsp;14 is 19.6&nbsp;KB yet reports 84,728&nbsp;B because its blocks run uniformly), so any future gating must pair it with execution share. The SQLite bimodality itself is an open methodology item: SQLite comparisons on this branch need &ge;&nbsp;5 forks and root-cause investigation.</p>
 <p><strong>Implemented and committed locally:</strong></p>
 <ul>
-  <li><strong>Binaryen</strong> (<code>gitlab/experimental</code> <code>5ac8c05d</code>, branch <code>experimental</code>):
+  <li><strong>Binaryen</strong> (<code>gitlab/experimental</code> <code>5ac8c05d</code> + follow-up audit fix, branch <code>experimental</code>):
     <ul>
-      <li><code>pgo_split.py</code> passes <code>-trampoline-inline-limit@7000</code> by default under <code>--trampoline residual|set</code> with the auto/tuple frame (0 turns it off), and warns when a cold limit exceeds 7,744&nbsp;B.</li>
+      <li><code>pgo_split.py</code> passes <code>-trampoline-inline-limit@7000</code> by default under <code>--trampoline residual|set</code> with the auto/tuple frame (0 turns it off), and warns when a cold limit exceeds 7,744&nbsp;B (both interpreter cliff on profile miss and tuple signature-cap fallback under <code>frame@auto</code>).</li>
       <li>Cold pieces are planned against <code>cold-limit &times; rung</code>.</li>
-      <li>The trampoline report gains <code>candidates[].overran</code> / <code>transform.overran</code> (which method overran, planned vs model bytes) and <code>hot_footprint</code>.</li>
+      <li>The trampoline report gains <code>candidates[].overran</code> / <code>transform.overran</code> / <code>frame_fallback.overran</code> / <code>inline_heat.refused[].overran</code> (which method overran its byte budget or tuple signature cap) and <code>hot_footprint</code>.</li>
       <li>Lit fixtures extended; 99/99 function-splitting fixtures and the tool tests pass. Artifacts are in <code>results/2026-11-27/endive-backport/</code>.</li>
     </ul></li>
   <li><strong>Endive</strong> (this branch): the P8.1 decision report.
     <ul>
-      <li>The <code>Info:</code> line names the planner (<code>direct</code>, <code>trampoline</code>, <code>structural-trampoline</code>) and the hot footprint, and for a fallback the reason each rung failed.</li>
-      <li><code>-Dendive.methodSplitReport=&lt;file&gt;</code> writes one JSON line per split function.</li>
+      <li>The <code>Info:</code> line names the planner (<code>direct</code>, <code>trampoline</code>, <code>structural-trampoline</code>) and the hot footprint, and for a fallback the reason each rung failed (including estimated vs emitted bytes against the real method cap); total failure on an over-limit function also logs instead of staying silent.</li>
+      <li><code>-Dendive.methodSplitReport=&lt;file&gt;</code> writes one JSON line per over-limit function (including <code>chunk_bytes</code> and optional <code>name</code>).</li>
       <li>On SQLite and QuickJS it reports 0 fallbacks and reproduces the &sect;8.16 footprints (func&nbsp;77: 61,924&nbsp;B; QuickJS 297: 84,227&nbsp;B; QuickJS 45: 29,679&nbsp;B).</li>
     </ul></li>
 </ul>

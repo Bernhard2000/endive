@@ -215,14 +215,20 @@ Endive also supports profile-guided partitioning and pure-Endive execution profi
    the plan (`direct`, `trampoline` for the frame-based PGO trampoline, with or without a
    profile, or `structural-trampoline`, the profile-free splitter it falls back to) and, with a
    matching profile, its *hot footprint*. The hot footprint is the bytecode plus flat C2 inline
-   charge of the fewest blocks covering 90% of block executions. Below ~8 KB the hot path fits
+   charge of the fewest blocks covering 90% of that function's own block executions (so a cold or
+   startup function that executes uniformly across memory-heavy blocks can still report a large
+   footprint; combine it with execution share when ranking functions). Below ~8 KB the hot path fits
    one C2 compilation, which is where a profile pays most; above ~25 KB blind and profiled
    layouts measured within a few percent. When the PGO trampoline is tried and fails, the line
-   also gives each rung's reason (for example `rung 7936: cold chunk 5 8028>7936`). Setting
-   `-Dendive.methodSplitReport=<file>` appends one JSON line per split function: `func`, `name`,
-   `bytes`, `planner`, `profiled`, `chunks`, `hot_chunks`, `resident`, `rung` (the hot budget
-   the PGO plan was built at, -1 otherwise), `hot_footprint` (-1 without a matching profile) and
-   `fallback`.
+   also gives each rung's reason with estimated vs emitted bytes against the real method cap (for
+   example `rung 7936: cold chunk 5 est 7912 emitted 8028>8000`). If an over-limit function cannot
+   be split by either planner, an `Info:` line and a `"planner":"none"` report entry record the
+   failure instead of dropping it silently. Setting `-Dendive.methodSplitReport=<file>` appends one
+   JSON line per over-limit function: `func`, `name` (present when the module has a Wasm name
+   section), `bytes`, `planner`, `profiled`, `chunks`, `hot_chunks`, `chunk_bytes` (per-chunk
+   bytecode sizes; in resident mode `chunk_bytes[0]` is the emitted root method), `resident`,
+   `rung` (the hot budget the PGO plan was built at, -1 otherwise), `hot_footprint` (-1 without a
+   matching profile) and `fallback`.
 4. **Tooling:** Both `build-time-compiler` (`GeneratorMain` 9th `[profileFile]` argument) and the
    experimental CLI (`--aot`, `--method-splitting`, `--profile-out <path>`, `--profile-in <path>`)
    expose profile collection and PGO AOT compilation. See
