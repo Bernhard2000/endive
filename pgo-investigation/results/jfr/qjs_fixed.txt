@@ -1,0 +1,56 @@
+# qjs_fixed.jfr: 6983 samples
+split functions [14, 45, 51, 103, 297, 469, 473, 494, 503, 745, 904]: 1998 samples = 28.6%
+top-frame kind: wasm code 71.5%, memory access (Endive Memory impl) 21.8%, endive runtime/helper 2.7%, memory access (JDK ByteBuffer/Unsafe) 2.6%, JDK/other 1.1%, WASI 0.3%
+  inside split functions: wasm code 23.6%, memory access (Endive Memory impl) 4.2%, endive runtime/helper 0.7%, memory access (JDK ByteBuffer/Unsafe) 0.1%
+interpreted top frames: wasm code 0.3%, JDK/other 0.2%, WASI 0.1%, endive runtime/helper 0.0%
+top wasm functions:
+  func 45           14.9% SPLIT
+  func 293          13.1% 
+  func 297           9.1% SPLIT
+  func 466           7.4% 
+  func 62            3.8% 
+  func 913           3.8% 
+  func 912           3.6% 
+  func 261           3.3% 
+  func 721           3.1% 
+  func 503           2.1% SPLIT
+  func 33            2.1% 
+  func 458           1.8% 
+  func 515           1.8% 
+  func 723           1.8% 
+  func 463           1.6% 
+top generated methods:
+  func_293                  13.1%
+  chunk3_func_45             7.4%
+  func_466                   7.4%
+  func_62                    3.8%
+  func_913                   3.8%
+  func_912                   3.6%
+  func_261                   3.3%
+  func_721                   3.1%
+  func_33                    2.1%
+  trampoline_func_45         2.1%
+  chunk2_func_297            2.0%
+  func_458                   1.8%
+  func_515                   1.8%
+  func_723                   1.8%
+  chunk1_func_297            1.6%
+top-frame JIT state: JIT compiled 69.8%, Inlined 29.5%, Interpreted 0.7%, Native 0.0%
+top JDK frames:
+  NativeThread.current [Inlined]                                 0.0%
+  NativeThreadSet.add [Inlined]                                  0.0%
+  TypeSection.types [Inlined]                                    0.0%
+  Invokers$Holder.linkToTargetMethod [JIT compiled]              0.0%
+  UnixNativeDispatcher.copyToNativeBuffer [JIT compiled]         0.0%
+  DirectMethodHandle$Holder.invokeSpecial [JIT compiled]         0.0%
+  Collections$UnmodifiableCollection.toArray [Interpreted]       0.0%
+  StringCoding.countPositives [JIT compiled]                     0.0%
+top Endive runtime/memory frames:
+  ByteBufferMemory.writeI32 [Inlined]        7.1%
+  ByteBufferMemory.readInt [Inlined]         7.1%
+  ByteBufferMemory.copyForward [Inlined]     3.6%
+  ByteBufferMemory.read [Inlined]            2.2%
+  ByteBufferMemory.readLong [Inlined]        0.8%
+  Instance.global [Inlined]                  0.7%
+  CompiledMachineShaded.checkInterruption [JIT compiled]   0.5%
+  CompiledMachineShaded.checkInterruption [Inlined]   0.5%

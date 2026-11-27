@@ -69,7 +69,7 @@ uses their mean). <code>pgo_default</code> and <code>x_rec</code> run on the pre
 <p><strong>Reading the table.</strong> The fixed defaults reproduce <code>x_rec</code> within fork-to-fork noise on all seven workloads, so the prototype result of &sect;8.4 now holds for the
 shipped configuration. Relative to the branch before the fixes the gain is largest where &sect;8.6 found hub isolation (i8080 2.17&times;, binjgb 1.21&times;) and on Lua (1.15&ndash;1.34&times;, where the
 old default filled hot chunks past C2&rsquo;s inline budget). <strong>SQLite is the one regression</strong>: 547 &rarr; 555/559&nbsp;ms (&asymp;&nbsp;2%), consistent with &sect;8.4 (539.6 vs 549.3 for
-<code>x_rec</code>); in exchange compile time falls 9.6 &rarr; 2.9&nbsp;s and cold code stays JIT-able under profile mismatch (&sect;8.8). The profile&rsquo;s own contribution (fixed defaults with vs
+<code>x_rec</code>); in exchange compile time falls 9.6 &rarr; 2.9&nbsp;s and cold code stays JIT-able under profile mismatch (&sect;8.8). <em>Update:</em> the SQLite regression turned out to be a planner fallback on its hottest function, fixed in <a href="#s8-16">&sect;8.16</a> (535&nbsp;ms, 1.09&times; vs upstream). The profile&rsquo;s own contribution (fixed defaults with vs
 without profile) is unchanged from &sect;8.9: i8080 1.21&times;, binjgb 1.10&times;, Lua 0.97&ndash;1.08&times;, QuickJS 0.99&times;, SQLite 1.03&times; &mdash; most of the speed-up comes from chunk sizing
 for C2, which the fixed defaults now apply with or without a profile.</p>
 

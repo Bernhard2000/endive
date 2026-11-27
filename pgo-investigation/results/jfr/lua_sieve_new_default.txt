@@ -1,0 +1,56 @@
+# lua_new_default.jfr: 2494 samples
+split functions [254, 307, 312, 434, 508]: 1710 samples = 68.6%
+top-frame kind: wasm code 58.7%, memory access (Endive Memory impl) 33.8%, endive runtime/helper 3.7%, JDK/other 2.6%, WASI 0.6%, memory access (JDK ByteBuffer/Unsafe) 0.6%
+  inside split functions: wasm code 40.5%, memory access (Endive Memory impl) 26.8%, endive runtime/helper 1.3%
+interpreted top frames: JDK/other 0.4%, wasm code 0.2%
+top wasm functions:
+  func 434          62.9% SPLIT
+  func 254           3.8% SPLIT
+  (no wasm frame)    2.9% 
+  func 428           2.2% 
+  func 381           2.0% 
+  func 252           1.7% 
+  func 380           1.6% 
+  func 516           1.3% 
+  func 515           1.2% 
+  func 307           1.2% SPLIT
+  func 389           0.9% 
+  func 338           0.8% 
+  func 326           0.7% 
+  func 257           0.7% 
+  func 253           0.6% 
+top generated methods:
+  chunk6_func_434           15.8%
+  chunk5_func_434           10.6%
+  chunk7_func_434            7.7%
+  chunk3_func_434            6.8%
+  chunk12_func_434           6.0%
+  chunk4_func_434            5.6%
+  chunk13_func_434           4.3%
+  chunk2_func_434            2.9%
+  func_434                   2.6%
+  func_428                   2.2%
+  func_381                   2.0%
+  func_252                   1.7%
+  func_380                   1.6%
+  chunk3_func_254            1.3%
+  func_516                   1.3%
+top-frame JIT state: JIT compiled 59.1%, Inlined 40.3%, Interpreted 0.6%, Native 0.0%
+top JDK frames:
+  List.of [Inlined]                                              0.2%
+  ImmutableCollections$List12.get [Inlined]                      0.2%
+  AbstractPipeline.evaluate [JIT compiled]                       0.1%
+  DirectMethodHandle.allocateInstance [Inlined]                  0.1%
+  NativeThread.current [Inlined]                                 0.1%
+  ReferencePipeline$2$1.accept [JIT compiled]                    0.1%
+  PgoBench.main [Interpreted]                                    0.1%
+  MemberName.initResolved [JIT compiled]                         0.0%
+top Endive runtime/memory frames:
+  ByteBufferMemory.read [Inlined]           22.9%
+  ByteBufferMemory.readInt [Inlined]         7.0%
+  ByteBufferMemory.writeByte [Inlined]       1.2%
+  ByteBufferMemory.writeI32 [Inlined]        1.0%
+  CompiledMachineShaded.memoryReadInt [Inlined]   0.9%
+  ByteBufferMemory.readInt [JIT compiled]    0.4%
+  CompiledMachineShaded.memoryWriteInt [Inlined]   0.4%
+  CompiledMachineShaded.checkInterruption [Inlined]   0.4%

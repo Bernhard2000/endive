@@ -1,0 +1,56 @@
+# qjs_up_blind.jfr: 7017 samples
+split functions [14, 45, 51, 103, 297, 469, 473, 494, 503, 745, 904]: 2398 samples = 34.2%
+top-frame kind: wasm code 71.4%, memory access (Endive Memory impl) 22.7%, memory access (JDK ByteBuffer/Unsafe) 2.6%, endive runtime/helper 2.2%, JDK/other 0.9%, WASI 0.2%
+  inside split functions: wasm code 26.3%, memory access (Endive Memory impl) 7.3%, endive runtime/helper 0.5%, memory access (JDK ByteBuffer/Unsafe) 0.0%
+interpreted top frames: wasm code 0.8%, JDK/other 0.3%, WASI 0.1%, memory access (JDK ByteBuffer/Unsafe) 0.0%
+top wasm functions:
+  func 45           19.6% SPLIT
+  func 293          12.1% 
+  func 297           9.7% SPLIT
+  func 466           5.8% 
+  func 62            3.7% 
+  func 261           3.4% 
+  func 912           3.2% 
+  func 721           3.1% 
+  func 913           2.4% 
+  func 33            2.3% 
+  func 458           2.1% 
+  func 503           1.9% SPLIT
+  func 723           1.9% 
+  func 515           1.6% 
+  func 463           1.5% 
+top generated methods:
+  chunk2_func_45            12.7%
+  func_293                  12.1%
+  func_466                   5.8%
+  func_62                    3.7%
+  func_261                   3.4%
+  func_912                   3.2%
+  func_721                   3.1%
+  chunk63_func_297           3.0%
+  func_913                   2.4%
+  func_33                    2.3%
+  func_458                   2.1%
+  func_723                   1.9%
+  func_515                   1.6%
+  chunk99_func_45            1.5%
+  func_463                   1.5%
+top-frame JIT state: JIT compiled 69.9%, Inlined 28.9%, Interpreted 1.2%, Native 0.0%
+top JDK frames:
+  PgoBench.run [Interpreted]                                     0.0%
+  String.<init> [JIT compiled]                                   0.0%
+  Arrays.copyOf [Inlined]                                        0.0%
+  ArrayList.toArray [JIT compiled]                               0.0%
+  NativeThreadSet.add [Inlined]                                  0.0%
+  MethodHandle.<init> [JIT compiled]                             0.0%
+  SplitConstantPool.map [Interpreted]                            0.0%
+  ConstantUtils.dropFirstAndLastChar [Inlined]                   0.0%
+top Endive runtime/memory frames:
+  ByteBufferMemory.readInt [Inlined]         9.7%
+  ByteBufferMemory.writeI32 [Inlined]        6.3%
+  ByteBufferMemory.copyForward [Inlined]     2.9%
+  ByteBufferMemory.read [Inlined]            1.6%
+  ByteBufferMemory.readLong [Inlined]        1.5%
+  CompiledMachineShaded.checkInterruption [JIT compiled]   0.9%
+  Instance.global [Inlined]                  0.6%
+  ByteBufferMemory.writeLong [Inlined]       0.3%

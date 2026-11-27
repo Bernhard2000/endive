@@ -314,7 +314,13 @@ final class MethodSplitter {
         };
 
         for (int rungBudget : rungs) {
-            PgoPartitioner.Result res = partitioner.partition(rungBudget, coldLimit);
+            // Cold chunks are packed against a budget that shrinks with the rung like the hot
+            // one: the partitioner's estimate can undershoot the emitted size by a few dozen
+            // bytes, and with a fixed cold budget every rung would reproduce the same
+            // oversized cold chunk and the whole function would fall back to the structural
+            // splitter (seen on SQLite's 88 KB VDBE loop and a 37 KB QuickJS function).
+            int coldRung = Math.max(512, (int) ((long) coldLimit * rungBudget / chunkLimit));
+            PgoPartitioner.Result res = partitioner.partition(rungBudget, coldRung);
             if (res == null) {
                 continue;
             }

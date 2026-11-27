@@ -1,0 +1,95 @@
+<h3 id="s8-16">8.16 Why QuickJS and SQLite gain so little over blind splitting (2026-11-27)</h3>
+<div class="callout info">
+  <p><strong>Short answer.</strong> Four reasons, in order of weight:</p>
+  <ol>
+    <li><strong>Amdahl.</strong> The split functions are only 34% (QuickJS) and 43% (SQLite) of the run time under blind splitting, against 78% for Lua.
+    The rest is code below the 8&nbsp;KB split trigger that neither splitter touches, so even infinitely fast split functions would cap the gain at 1.52&times; and 1.75&times;.</li>
+    <li><strong>Hot code that cannot fit C2&rsquo;s budget.</strong> The hot interpreter loops (QuickJS func&nbsp;45/297, SQLite&rsquo;s VDBE func&nbsp;77) spread 90% of their executions over 115&ndash;191 blocks.
+    With their memory accesses that is 30&ndash;84&nbsp;KB of C2 inline demand, 4&ndash;10&times; one compiled method. No layout can keep the hot path in one method, so PGO and blind both cross chunks constantly.
+    i8080 (3.8&nbsp;KB) and binjgb (7.1&nbsp;KB) fit, which is why they gain 1.9&ndash;2.5&times;.</li>
+    <li><strong>A bug (now fixed):</strong> since the &sect;8.15 defaults, SQLite&rsquo;s hottest function (func&nbsp;77, 33% of the time) and QuickJS func&nbsp;297 silently fell back to the structural splitter, because a packed cold chunk
+    came out 28&ndash;36&nbsp;B above the 8&nbsp;KB cold limit on every rung. Fixed by shrinking the cold packing budget with the rung: SQLite 557 &rarr; <strong>535&nbsp;ms (1.04&times; &rarr; 1.09&times; vs upstream)</strong>.</li>
+    <li><strong>Memory access dominates what is left.</strong> 25&ndash;30% of all samples are inlined bounds-checked <code>ByteBufferMemory</code> accessors, in split and unsplit code alike.
+    Switching to <code>ByteArrayMemory</code> makes SQLite 1.58&times; and QuickJS 1.42&times; faster, which is far more than any splitting change.</li>
+  </ol>
+</div>
+
+<h4>Where the time goes (JFR, 1&nbsp;ms execution sampling at steady state)</h4>
+<div class="fig">
+@@fig_amdahl@@
+  <p class="cap"><strong>Figure 8.</strong> Time per benchmark iteration relative to upstream blind splitting (= 100), split into time inside the split (over-limit) functions and everywhere else.
+  Each sample is charged to the innermost Endive-generated frame (<code>harness/jfrattr.py</code>). PGO only shortens the dark segment; the light segment stays essentially unchanged (within 3%).
+  Lua AWFY Sieve, QuickJS AWFY Sieve, SQLite; PGO = fixed defaults incl. the cold-rung fix.</p>
+</div>
+<table>
+  <thead><tr><th>Workload</th><th class="num">time in split functions<br><small>blind &rarr; PGO (share)</small></th><th class="num">speed-up inside<br>split functions</th><th class="num">untouched code</th><th class="num">ceiling if split<br>functions were free</th><th class="num">inlined memory<br>accessors</th></tr></thead>
+  <tbody>
+    <tr><td>Lua Sieve</td><td class="num">3.51 &rarr; 2.13&nbsp;ms (78% &rarr; 69%)</td><td class="num">1.65&times;</td><td class="num">0.98&nbsp;ms</td><td class="num">4.6&times;</td><td class="num">27&ndash;34%</td></tr>
+    <tr><td>QuickJS Sieve</td><td class="num">14.3 &rarr; 11.0&nbsp;ms (34% &rarr; 29%)</td><td class="num">1.30&times;</td><td class="num">27.4&nbsp;ms</td><td class="num">1.52&times;</td><td class="num">24&ndash;27%</td></tr>
+    <tr><td>SQLite</td><td class="num">251 &rarr; 214&nbsp;ms (43% &rarr; 40%)</td><td class="num">1.17&times;</td><td class="num">323&ndash;334&nbsp;ms</td><td class="num">1.75&times;</td><td class="num">25&ndash;30%</td></tr>
+  </tbody>
+</table>
+<p>Per function (ms per iteration, blind &rarr; fixed PGO): SQLite func&nbsp;77 (VDBE loop, 88&nbsp;KB) <strong>195 &rarr; 182 (1.07&times;)</strong>, func&nbsp;1120 51 &rarr; 30 (1.7&times;);
+QuickJS func&nbsp;45 (most likely <code>JS_CallInternal</code>, 56&nbsp;KB) 8.2 &rarr; 5.7 (1.43&times;), func&nbsp;297 4.1 &rarr; 3.5 (1.16&times;). The profile&rsquo;s share-of-block-executions estimate used in &sect;8.9
+(22&ndash;35%) undercounts small hot functions, because the collector only instruments functions with &ge;&nbsp;200 instructions; the time-based numbers above replace it. 99% of samples were in JIT-compiled code.</p>
+
+<h4>Hot footprint vs. C2&rsquo;s budget</h4>
+<p>Bytes needed to cover a given share of a function&rsquo;s block executions (blocks sorted by count), and the flat inline charge of their memory/global accesses, against the &asymp;&nbsp;8,000&nbsp;B
+that C2 will compile and inline into one method (<code>DesiredMethodLimit</code>):</p>
+<table>
+  <thead><tr><th>Split function</th><th class="num">blocks for 90%</th><th class="num">bytecode + inline demand (90%)</th><th class="num">&times; C2 budget</th><th class="num">99%</th><th class="num">PGO gain on this function</th></tr></thead>
+  <tbody>
+    <tr><td>i8080 func&nbsp;4</td><td class="num">7</td><td class="num">1.3 + 2.5 = 3.8&nbsp;KB</td><td class="num">0.5&times;</td><td class="num">4.3&nbsp;KB</td><td class="num">1.9&times; (whole run)</td></tr>
+    <tr><td>binjgb func&nbsp;7</td><td class="num">17</td><td class="num">1.5 + 5.6 = 7.1&nbsp;KB</td><td class="num">0.9&times;</td><td class="num">41&nbsp;KB</td><td class="num">2.4&times; (whole run)</td></tr>
+    <tr><td>SQLite func&nbsp;1120</td><td class="num">46</td><td class="num">1.2 + 3.3 = 4.5&nbsp;KB</td><td class="num">0.6&times;</td><td class="num">5.1&nbsp;KB</td><td class="num">1.7&times;</td></tr>
+    <tr><td>Lua func&nbsp;434</td><td class="num">80</td><td class="num">3.0 + 24.4 = 27&nbsp;KB</td><td class="num">3.4&times;</td><td class="num">40&nbsp;KB</td><td class="num">1.65&times; (all split fns)</td></tr>
+    <tr><td>QuickJS func&nbsp;45</td><td class="num">115</td><td class="num">4.0 + 25.7 = 30&nbsp;KB</td><td class="num">3.7&times;</td><td class="num">50&nbsp;KB</td><td class="num">1.43&times;</td></tr>
+    <tr><td>SQLite func&nbsp;77 (VDBE)</td><td class="num">170</td><td class="num">5.4 + 56.5 = 62&nbsp;KB</td><td class="num">7.7&times;</td><td class="num">73&nbsp;KB</td><td class="num">1.07&times;</td></tr>
+    <tr><td>QuickJS func&nbsp;297</td><td class="num">191</td><td class="num">7.6 + 76.6 = 84&nbsp;KB</td><td class="num">10.5&times;</td><td class="num">157&nbsp;KB</td><td class="num">1.16&times;</td></tr>
+  </tbody>
+</table>
+<p><strong>Plain version:</strong> a profile helps most when it reveals a <em>small</em> hot core inside a huge function (an emulator&rsquo;s fetch&ndash;decode loop, SQLite&rsquo;s func&nbsp;1120). A bytecode interpreter
+running a real program (VDBE, QuickJS) uses many opcodes roughly evenly (QuickJS: 26 of 220 handlers for 90% of dispatches), and every handler is memory-access heavy. The hot set is then several C2 methods large;
+PGO can only choose <em>which</em> 8&nbsp;KB slices go together, and blind splitting&rsquo;s slices of the same code are almost as good. The emitted layout confirms that the chunks themselves are healthy:
+in C2&rsquo;s LogCompilation, SQLite&rsquo;s and QuickJS&rsquo;s hot chunks inline essentially all their memory helpers (0&ndash;7 refusals per chunk, <code>jit-summaries/*_fixed_pgo.txt</code>).</p>
+
+<h4>The cold-rung bug (fixed)</h4>
+<p><code>planPgoTrampoline</code> retries four &ldquo;rungs&rdquo; with smaller hot budgets, but packed cold chunks against the full <code>coldChunkLimit</code> on every rung. The partitioner&rsquo;s estimate undershoots
+the emitted size by a few dozen bytes (SQLite func&nbsp;77: estimated 8,012&nbsp;B, emitted 8,028&nbsp;B; QuickJS func&nbsp;297: 7,997 vs 8,033), so all four rungs rebuilt the same oversized cold chunk and the function fell back to
+the structural splitter &mdash; 214 chunks, exactly upstream&rsquo;s layout. With the old 48&nbsp;KB cold limit this never triggered. The cold budget now scales with the rung
+(<code>coldLimit &times; rung / chunkLimit</code>, i.e. 7,936&nbsp;B on the first rung); the emitted size is still checked against the real limit. Fallbacks before / after the fix:
+SQLite 3 / 0 (func&nbsp;77, 542, 1005; 1005 now succeeds on the second rung), QuickJS 2 / 0 (func&nbsp;297, 745); Lua, i8080 and binjgb had none.</p>
+<table>
+  <thead><tr><th>ms (12&nbsp;s, median of last 7)</th><th class="num">upstream blind</th><th class="num">before &sect;8.15</th><th class="num">&sect;8.15 defaults</th><th class="num">+ cold-rung fix</th><th class="num">+ fix, no profile</th></tr></thead>
+  <tbody>
+    <tr><td>SQLite</td><td class="num">583.6</td><td class="num">538.1</td><td class="num">554.6 / 559.0</td><td class="num"><strong>536.6 / 533.9</strong><br><small>1.09&times;</small></td><td class="num">587.7</td></tr>
+    <tr><td>QuickJS Sieve</td><td class="num">43.05</td><td class="num">41.47</td><td class="num">39.96 / 40.37</td><td class="num">42.16 / 39.16<br><small>1.06&times;</small></td><td class="num">39.50</td></tr>
+    <tr><td>QuickJS Bounce</td><td class="num">48.73</td><td class="num">47.27</td><td class="num">&mdash;</td><td class="num">45.56 / 43.99<br><small>1.09&times;</small></td><td class="num">45.13</td></tr>
+    <tr><td>QuickJS Queens</td><td class="num">48.79</td><td class="num">48.49</td><td class="num">&mdash;</td><td class="num">45.50 / 46.65<br><small>1.06&times;</small></td><td class="num">45.66</td></tr>
+  </tbody>
+</table>
+<p><small>Raw lines: <code>results/qjs_sqlite_coldrung.txt</code> (&sect;8.15 column from <code>results/fixes_final.txt</code>). All arms produced identical guest output. QuickJS forks differ by up to 7% (42.16 vs 39.16), so QuickJS differences
+below that are noise. On QuickJS, PGO and no-profile are equal; on SQLite the profile is worth 9%.</small></p>
+
+<h4>What else was tried</h4>
+<table>
+  <thead><tr><th>Experiment (fixed defaults + profile)</th><th class="num">SQLite</th><th class="num">QuickJS Sieve</th><th>Reading</th></tr></thead>
+  <tbody>
+    <tr><td>baseline</td><td class="num">538.7</td><td class="num">39.50</td><td></td></tr>
+    <tr><td><code>coldDmlSplitting=true</code></td><td class="num">538.6</td><td class="num">38.99</td><td>no effect</td></tr>
+    <tr><td>split trigger 6,000&nbsp;B (<code>hugeMethodLimit</code>)</td><td class="num">526.0</td><td class="num">40.83</td><td rowspan="2">The hot sub-8&nbsp;KB functions are C2-starved (SQLite func_23: 7,060&nbsp;B, 7 helpers inlined / 384 refused; func_144 9/219; func_382 17/128; QuickJS func_912 10/394),
+      but splitting them below the limit only helps SQLite (&minus;2.5%) and hurts QuickJS (+3&ndash;9%). Without a profile it is worse on both (SQLite 588.7, QuickJS 43.84).</td></tr>
+    <tr><td>split trigger 4,000&nbsp;B</td><td class="num">523.6</td><td class="num">42.98</td></tr>
+    <tr><td><strong><code>ByteArrayMemory</code></strong> instead of <code>ByteBufferMemory</code></td><td class="num"><strong>341.5</strong><br><small>blind: 384.6</small></td><td class="num"><strong>27.90</strong><br><small>blind: 32.29</small></td><td>1.58&times; / 1.42&times; &mdash; the dominant lever. PGO&rsquo;s relative gain over blind grows with it (1.13&times; / 1.16&times;), because the fixed memory cost no longer dilutes it.</td></tr>
+  </tbody>
+</table>
+<p><small>Single fork each (<code>results/qjs_sqlite_trigger.txt</code>). JFR attributions: <code>results/jfr/</code>; hot footprints: <code>results/jfr/hot_footprint.txt</code>; C2 inlining: <code>jit-summaries/{sqlite,qjs}_fixed_pgo.txt</code>.</small></p>
+
+<h4>Consequences</h4>
+<ul>
+  <li>For interpreter-style guests the remaining speed-up is outside the splitter: cheaper memory access (bounds-check elimination, a <code>byte[]</code>-backed default, or smaller accessor inline trees so that more of
+      each chunk&rsquo;s budget is left) and the sub-8&nbsp;KB functions that C2 already compiles but starves.</li>
+  <li>The profile is most valuable where it finds a hot core that fits one C2 method. A cheap per-function predictor of PGO&rsquo;s value is the &ldquo;bytes + inline demand for 90% of executions&rdquo; above: below
+      ~8&nbsp;KB, expect large gains; above ~25&nbsp;KB, expect blind &asymp; PGO.</li>
+  <li>The planner fell back silently. A debug log or counter of PGO&rarr;structural fallbacks would have caught the cold-rung bug immediately.</li>
+</ul>

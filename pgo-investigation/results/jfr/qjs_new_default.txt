@@ -1,0 +1,56 @@
+# qjs_new_default.jfr: 6996 samples
+split functions [14, 45, 51, 103, 297, 469, 473, 494, 503, 745, 904]: 2094 samples = 29.9%
+top-frame kind: wasm code 69.2%, memory access (Endive Memory impl) 24.7%, endive runtime/helper 2.8%, memory access (JDK ByteBuffer/Unsafe) 2.1%, JDK/other 0.8%, WASI 0.4%
+  inside split functions: wasm code 21.7%, memory access (Endive Memory impl) 7.6%, endive runtime/helper 0.6%, memory access (JDK ByteBuffer/Unsafe) 0.0%
+interpreted top frames: wasm code 0.3%, JDK/other 0.2%, WASI 0.1%
+top wasm functions:
+  func 45           14.7% SPLIT
+  func 293          13.5% 
+  func 297          10.3% SPLIT
+  func 466           7.1% 
+  func 62            4.2% 
+  func 721           3.6% 
+  func 912           3.3% 
+  func 261           3.3% 
+  func 913           3.2% 
+  func 503           2.2% SPLIT
+  func 33            1.9% 
+  func 723           1.9% 
+  func 515           1.7% 
+  func 458           1.6% 
+  func 463           1.3% 
+top generated methods:
+  func_293                  13.5%
+  chunk3_func_45             7.1%
+  func_466                   7.1%
+  func_62                    4.2%
+  chunk64_func_297           3.6%
+  func_721                   3.6%
+  func_912                   3.3%
+  func_261                   3.3%
+  func_913                   3.2%
+  func_33                    1.9%
+  func_723                   1.9%
+  trampoline_func_45         1.7%
+  chunk26_func_297           1.7%
+  func_515                   1.7%
+  func_458                   1.6%
+top-frame JIT state: JIT compiled 66.6%, Inlined 32.9%, Interpreted 0.6%
+top JDK frames:
+  Objects.requireNonNull [Inlined]                               0.0%
+  String.equals [JIT compiled]                                   0.0%
+  DirectMethodHandle$Holder.invokeSpecial [JIT compiled]         0.0%
+  ArrayDeque.addFirst [Inlined]                                  0.0%
+  FileChannelImpl.traceImplRead [JIT compiled]                   0.0%
+  StackMapGenerator.detectFrames [JIT compiled]                  0.0%
+  TypeKind.fromDescriptor [JIT compiled]                         0.0%
+  AbstractInstruction$UnboundInvokeInstruction.writeTo [Interpreted]   0.0%
+top Endive runtime/memory frames:
+  ByteBufferMemory.readInt [Inlined]         9.9%
+  ByteBufferMemory.writeI32 [Inlined]        7.3%
+  ByteBufferMemory.copyForward [Inlined]     3.3%
+  ByteBufferMemory.read [Inlined]            1.9%
+  ByteBufferMemory.readLong [Inlined]        0.8%
+  CompiledMachineShaded.checkInterruption [JIT compiled]   0.8%
+  Instance.global [Inlined]                  0.8%
+  ByteBufferMemory.writeLong [Inlined]       0.4%

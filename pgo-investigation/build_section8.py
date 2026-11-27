@@ -221,7 +221,8 @@ SECTION = """
   hub threading), not the profile itself: on HotSpot the profile adds only <strong>~1&ndash;8%</strong> on interpreters and SQLite and
   <strong>~21%</strong> on the i8080 emulator. Two real <span class="badge warn">bugs</span> were found: packed cold chunks &gt;&nbsp;8&nbsp;KB are never JIT-compiled
   (under profile mismatch PGO became <strong>53% slower</strong> than blind) and cold chunks &gt;&nbsp;32&nbsp;KB can crash ASM (module compile failure).</p>
-  <p><strong>Update 2026-11-27:</strong> the P0/P1 fixes of &sect;8.10 are now applied on the branch and are the new defaults; re-measured in <a href="#s8-15">&sect;8.15</a>.</p>
+  <p><strong>Update 2026-11-27:</strong> the P0/P1 fixes of &sect;8.10 are now applied on the branch and are the new defaults; re-measured in <a href="#s8-15">&sect;8.15</a>.
+  Why QuickJS and SQLite gain little over blind (and a planner-fallback bug found on the way): <a href="#s8-16">&sect;8.16</a>.</p>
 </div>
 
 <div class="cards">
@@ -497,8 +498,49 @@ Semantics are preserved by construction (the union store tail writes a superset 
 </ul>
 
 @@fixes_section@@
+
+@@section_816@@
 <!-- S8-END -->
 """
+
+def fig_amdahl():
+    """Figure 8: per-iteration time split into split-function time and the rest (blind = 100).
+    Shares from results/jfr/*.txt (jfrattr.py), medians from the same JFR runs
+    (results/jfr/jfr_runs.txt; Lua Sieve re-run medians 4.49 / 3.11 ms; SQLite/QJS fixed 536.41 / 38.38 ms)."""
+    data = [  # label, blind total ms, blind split share, pgo total ms, pgo split share
+        ("Lua Sieve", 4.49, 0.781, 3.11, 0.686),
+        ("QuickJS Sieve", 41.73, 0.342, 38.38, 0.286),
+        ("SQLite", 584.52, 0.429, 536.41, 0.398),
+    ]
+    W, H = 760, 300
+    x0, scale = 150, 5.2  # px per percent
+    out = ['<svg viewBox="0 0 %d %d" width="100%%" role="img" aria-label="time split per workload">' % (W, H),
+           '<style>.lbl{font:600 12px -apple-system,Segoe UI,sans-serif;fill:#222}.sm{font:11px -apple-system,Segoe UI,sans-serif;fill:#555}'
+           '.num{font:600 10px ui-monospace,Menlo,monospace;fill:#fff}.numd{font:600 10px ui-monospace,Menlo,monospace;fill:#333}</style>']
+    y = 28
+    for name, bt, bs, pt, ps in data:
+        out.append('<text class="lbl" x="8" y="%d">%s</text>' % (y + 26, name))
+        for mode, tot, share in (("blind", bt, bs), ("PGO", pt, ps)):
+            rel = 100.0 * tot / bt
+            sp = rel * share
+            rest = rel - sp
+            out.append('<text class="sm" x="%d" y="%d" text-anchor="end">%s</text>' % (x0 - 8, y + 14, mode))
+            out.append('<rect x="%d" y="%d" width="%.1f" height="20" fill="#2f6db5"/>' % (x0, y, sp * scale))
+            out.append('<rect x="%.1f" y="%d" width="%.1f" height="20" fill="#c9d6e6"/>' % (x0 + sp * scale, y, rest * scale))
+            if sp * scale > 40:
+                out.append('<text class="num" x="%.1f" y="%d" text-anchor="middle">%.0f</text>' % (x0 + sp * scale / 2, y + 14, sp))
+            out.append('<text class="numd" x="%.1f" y="%d" text-anchor="middle">%.0f</text>' % (x0 + (sp + rest / 2) * scale, y + 14, rest))
+            out.append('<text class="sm" x="%.1f" y="%d">%.0f</text>' % (x0 + rel * scale + 6, y + 14, rel))
+            y += 26
+        y += 22
+    yl = y + 2
+    out.append('<rect x="%d" y="%d" width="12" height="12" fill="#2f6db5"/><text class="sm" x="%d" y="%d">time in split (over-limit) functions</text>' % (x0, yl, x0 + 18, yl + 10))
+    out.append('<rect x="%d" y="%d" width="12" height="12" fill="#c9d6e6"/><text class="sm" x="%d" y="%d">all other code (untouched by any splitter)</text>' % (x0 + 250, yl, x0 + 268, yl + 10))
+    out.append('<line x1="%d" y1="18" x2="%d" y2="%d" stroke="#999" stroke-dasharray="3,3"/>' % (x0 + 100 * scale, x0 + 100 * scale, y - 16))
+    out.append('<text class="sm" x="%d" y="13" text-anchor="middle">upstream blind = 100</text>' % (x0 + 100 * scale))
+    out.append('</svg>')
+    return "\n".join(out)
+
 
 def fixes_section():
     """Section 8.15: fixes applied on 2026-11-27, with the re-measured steady state (2 forks)."""
@@ -556,6 +598,8 @@ def scope(svg, prefix):
 for _i, _f in enumerate((fig_warmup, fig_speedup, fig_dml, fig_hub)):
     SECTION = SECTION.replace("@@" + _f.__name__ + "@@", scope(_f(), "s8f%d-" % (_i + 4)))
 SECTION = SECTION.replace("@@fixes_section@@", fixes_section())
+SECTION = SECTION.replace("@@section_816@@", (ROOT / "pgo-investigation" / "section8_16.html").read_text()
+                          .replace("@@fig_amdahl@@", scope(fig_amdahl(), "s8f8-")))
 
 S6_NOTE = """<!-- S8-NOTE --><div class="callout amber">
   <p><strong>Superseded (see <a href="#s8">&sect;8</a>):</strong> the 5&nbsp;warm-up&nbsp;+&nbsp;7 window below falls inside HotSpot&rsquo;s compile storm, and the &ldquo;stock_blind&rdquo; column does not match upstream

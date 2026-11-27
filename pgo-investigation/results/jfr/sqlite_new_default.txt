@@ -1,0 +1,56 @@
+# sqlite_new_default.jfr: 7223 samples
+split functions [39, 77, 202, 416, 530, 537, 542, 559, 561, 578, 653, 664, 707, 714, 719, 806, 820, 1005, 1120]: 2900 samples = 40.1%
+top-frame kind: wasm code 59.6%, memory access (Endive Memory impl) 30.0%, endive runtime/helper 10.1%, JDK/other 0.2%, WASI 0.0%
+  inside split functions: wasm code 25.2%, memory access (Endive Memory impl) 12.5%, endive runtime/helper 2.5%
+interpreted top frames: wasm code 0.6%, JDK/other 0.1%, endive runtime/helper 0.0%, WASI 0.0%
+top wasm functions:
+  func 77           34.9% SPLIT
+  func 382           7.0% 
+  func 1120          4.8% SPLIT
+  func 23            3.9% 
+  func 144           3.5% 
+  func 169           2.9% 
+  func 391           2.7% 
+  func 32            2.6% 
+  func 1116          2.4% 
+  func 1119          2.2% 
+  func 407           2.2% 
+  func 79            2.1% 
+  func 87            1.8% 
+  func 129           1.7% 
+  func 363           1.6% 
+top generated methods:
+  func_382                   7.0%
+  func_77                    5.8%
+  chunk2_func_77             5.3%
+  func_1120                  4.8%
+  chunk178_func_77           4.0%
+  func_23                    3.9%
+  func_144                   3.5%
+  chunk1_func_77             3.1%
+  func_169                   2.9%
+  func_391                   2.7%
+  func_32                    2.6%
+  func_1116                  2.4%
+  func_1119                  2.2%
+  chunk171_func_77           2.2%
+  func_407                   2.2%
+top-frame JIT state: JIT compiled 57.4%, Inlined 41.8%, Interpreted 0.8%
+top JDK frames:
+  StringLatin1.replace [Inlined]                                 0.0%
+  EntryMap.nextToken [Interpreted]                               0.0%
+  StackMapGenerator.detectFrames [JIT compiled]                  0.0%
+  ClassReaderImpl.readEntry [Inlined]                            0.0%
+  MethodTypeDescImpl.equals [Interpreted]                        0.0%
+  TypeKind.from [JIT compiled]                                   0.0%
+  0x00000000160e5ca8.run [Interpreted]                           0.0%
+  ConstantUtils.validateClassOrPackageName [Interpreted]         0.0%
+top Endive runtime/memory frames:
+  ByteBufferMemory.readInt [Inlined]         9.8%
+  ByteBufferMemory.read [Inlined]            9.0%
+  ByteBufferMemory.copyForward [Inlined]     5.6%
+  Instance.global [Inlined]                  2.7%
+  CompiledMachineShaded.getAddr [Inlined]    2.4%
+  ByteBufferMemory.writeI32 [Inlined]        1.9%
+  CompiledMachine.call_indirect_4 [Inlined]   1.8%
+  CompiledMachineShaded.checkInterruption [Inlined]   1.4%

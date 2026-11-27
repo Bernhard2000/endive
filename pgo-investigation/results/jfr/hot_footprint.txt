@@ -1,0 +1,7 @@
+DBGX HOT func=77 bytes=87997 execs=35856351 p0.5=75blk/3033B/+25670inl p0.9=170blk/5434B/+56490inl p0.99=194blk/6158B/+66610inl p0.999=202blk/6304B/+67990inl executedBytes=10644
+DBGX HOT func=1120 bytes=10582 execs=19466963 p0.5=13blk/231B/+1150inl p0.9=46blk/1214B/+3290inl p0.99=57blk/1381B/+3750inl p0.999=58blk/1381B/+3750inl executedBytes=1599
+DBGX HOT func=45 bytes=55732 execs=5471569 p0.5=26blk/1489B/+4830inl p0.9=115blk/3979B/+25700inl p0.99=192blk/5959B/+44100inl p0.999=408blk/11380B/+93550inl executedBytes=15550
+DBGX HOT func=297 bytes=37180 execs=1526175 p0.5=15blk/1408B/+4140inl p0.9=191blk/7597B/+76630inl p0.99=363blk/13390B/+143660inl p0.999=481blk/16312B/+172410inl executedBytes=18333
+DBGX HOT func=434 bytes=27725 execs=2475582 p0.5=25blk/1179B/+7820inl p0.9=80blk/3024B/+24380inl p0.99=127blk/4402B/+35880inl p0.999=192blk/6497B/+51060inl executedBytes=10157
+DBGX HOT func=4 bytes=13475 execs=237799226 p0.5=4blk/160B/+2070inl p0.9=7blk/1257B/+2530inl p0.99=8blk/1295B/+2990inl p0.999=12blk/1479B/+4370inl executedBytes=11762
+DBGX HOT func=7 bytes=47798 execs=23737066 p0.5=8blk/219B/+2960inl p0.9=17blk/1515B/+5590inl p0.99=53blk/4845B/+36180inl p0.999=88blk/7086B/+65390inl executedBytes=18416

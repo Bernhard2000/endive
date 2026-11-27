@@ -1,0 +1,56 @@
+# sqlite_fixed.jfr: 7213 samples
+split functions [39, 77, 202, 416, 530, 537, 542, 559, 561, 578, 653, 664, 707, 714, 719, 806, 820, 1005, 1120]: 2870 samples = 39.8%
+top-frame kind: wasm code 65.9%, memory access (Endive Memory impl) 24.9%, endive runtime/helper 8.9%, JDK/other 0.2%, WASI 0.0%, memory access (JDK ByteBuffer/Unsafe) 0.0%
+  inside split functions: wasm code 32.1%, memory access (Endive Memory impl) 5.9%, endive runtime/helper 1.9%
+interpreted top frames: wasm code 0.9%, JDK/other 0.2%, endive runtime/helper 0.1%, memory access (Endive Memory impl) 0.0%, WASI 0.0%
+top wasm functions:
+  func 77           33.9% SPLIT
+  func 382           8.4% 
+  func 1120          5.5% SPLIT
+  func 23            4.4% 
+  func 144           4.2% 
+  func 32            2.6% 
+  func 169           2.6% 
+  func 1116          2.4% 
+  func 1119          2.3% 
+  func 87            2.1% 
+  func 407           2.0% 
+  func 79            2.0% 
+  func 363           1.6% 
+  func 279           1.5% 
+  func 198           1.5% 
+top generated methods:
+  func_382                   8.4%
+  func_1120                  5.5%
+  func_23                    4.4%
+  chunk18_func_77            4.4%
+  func_144                   4.2%
+  chunk3_func_77             3.1%
+  chunk2_func_77             2.9%
+  func_32                    2.6%
+  func_169                   2.6%
+  func_1116                  2.4%
+  chunk1_func_77             2.4%
+  func_1119                  2.3%
+  chunk7_func_77             2.2%
+  func_87                    2.1%
+  func_407                   2.0%
+top-frame JIT state: JIT compiled 65.8%, Inlined 33.0%, Interpreted 1.2%
+top JDK frames:
+  DirectCodeBuilder.curTopLocal [Interpreted]                    0.0%
+  BlockCodeBuilderImpl.with [Interpreted]                        0.0%
+  StackMapGenerator.addFrame [Interpreted]                       0.0%
+  EventInstrumentation.updateStaticCommit [Interpreted]          0.0%
+  StackMapGenerator.processExceptionHandlerTargets [Interpreted]   0.0%
+  Arrays.equals [Interpreted]                                    0.0%
+  CodeImpl.bcToInstruction [Interpreted]                         0.0%
+  EventWriterMethod.lookupMethod [Interpreted]                   0.0%
+top Endive runtime/memory frames:
+  ByteBufferMemory.readInt [Inlined]        10.2%
+  ByteBufferMemory.read [Inlined]            5.6%
+  ByteBufferMemory.copyForward [Inlined]     4.0%
+  CompiledMachineShaded.getAddr [Inlined]    2.3%
+  Instance.global [Inlined]                  2.1%
+  CompiledMachine.call_indirect_4 [Inlined]   1.9%
+  ByteBufferMemory.readShort [Inlined]       1.3%
+  ByteBufferMemory.writeI32 [Inlined]        1.2%
