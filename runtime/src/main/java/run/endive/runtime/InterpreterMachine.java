@@ -70,6 +70,26 @@ public class InterpreterMachine implements Machine {
             FunctionType callType,
             boolean popResults)
             throws WasmEngineException {
+        return callInternal(
+                stack, instance, callStack, funcId, args, refArgs, callType, popResults, true);
+    }
+
+    @Override
+    public long[] callStep(int funcId, long[] args, Object[] refArgs) throws WasmEngineException {
+        return callInternal(stack, instance, callStack, funcId, args, refArgs, null, true, false);
+    }
+
+    private long[] callInternal(
+            MStack stack,
+            Instance instance,
+            Deque<StackFrame> callStack,
+            int funcId,
+            long[] args,
+            Object[] refArgs,
+            FunctionType callType,
+            boolean popResults,
+            boolean resolveTailCall)
+            throws WasmEngineException {
 
         checkInterruption();
         var typeId = instance.functionType(funcId);
@@ -163,6 +183,34 @@ public class InterpreterMachine implements Machine {
             }
         }
 
+        if (instance.isTailCallPending()) {
+            if (!resolveTailCall) {
+                return null;
+            }
+            if (popResults) {
+                return Instance.resolveTailCall(instance);
+            }
+            try {
+                if (type.hasObjectRefReturns()) {
+                    var cr = Instance.resolveTailCallWithRefs(instance);
+                    pushCallResult(cr, type, stack);
+                } else {
+                    var results = Instance.resolveTailCall(instance);
+                    if (results != null) {
+                        for (var result : results) {
+                            stack.push(result);
+                        }
+                    }
+                }
+            } catch (WasmException e) {
+                if (callStack.isEmpty()) {
+                    throw e;
+                }
+                THROW_REF(instance, e, stack, callStack.peek(), callStack);
+            }
+            return null;
+        }
+
         if (!popResults) {
             return null;
         }
@@ -210,11 +258,25 @@ public class InterpreterMachine implements Machine {
     @Override
     public CallResult callWithRefs(int funcId, long[] args, Object[] refArgs)
             throws WasmEngineException {
+        var result = callWithRefsStep(funcId, args, refArgs);
+        if (instance.isTailCallPending()) {
+            return Instance.resolveTailCallWithRefs(instance);
+        }
+        return result;
+    }
+
+    @Override
+    public CallResult callWithRefsStep(int funcId, long[] args, Object[] refArgs)
+            throws WasmEngineException {
         checkInterruption();
         var typeId = instance.functionType(funcId);
         var type = instance.type(typeId);
 
-        call(stack, instance, callStack, funcId, args, refArgs, null, false);
+        callInternal(stack, instance, callStack, funcId, args, refArgs, null, false, false);
+
+        if (instance.isTailCallPending()) {
+            return null;
+        }
 
         if (type.returns().isEmpty() || stack.size() == 0) {
             return CallResult.of(null, null);
@@ -327,6 +389,9 @@ public class InterpreterMachine implements Machine {
                 case RETURN_CALL_INDIRECT:
                     // swap in place the current frame
                     frame = RETURN_CALL_INDIRECT(stack, instance, callStack, operands, frame);
+                    if (frame == null) {
+                        return;
+                    }
                     break;
                 case RETURN_CALL_REF:
                     // swap in place the current frame
@@ -2915,10 +2980,23 @@ public class InterpreterMachine implements Machine {
         var refInstance = requireNonNullElse(table.instance(funcTableIdx), instance);
 
         if (refInstance != instance) {
+            var expectedType = instance.type(typeId);
             var actualType = refInstance.type(refInstance.functionType(funcId));
-            verifyIndirectCall(actualType, instance.type(typeId), instance.module().typeSection());
-            throw new WasmEngineException(
-                    "Indirect tail-call to a function of another instance is not supported");
+            verifyIndirectCall(actualType, expectedType, instance.module().typeSection());
+            var extracted = extractArgsAndRefsForParams(stack, expectedType.params(), instance);
+            var args = (long[]) extracted[0];
+            var refArgs = (Object[]) extracted[1];
+            var fromCallStack = !callStack.isEmpty();
+            var ctrlFrame =
+                    fromCallStack
+                            ? callStack.pop().popCtrlTillCall()
+                            : currentStackFrame.popCtrlTillCall();
+            stack.clearRefsTo(ctrlFrame.height);
+            while (stack.size() > ctrlFrame.height) {
+                stack.pop();
+            }
+            instance.setTailCall(refInstance, funcId, args, refArgs);
+            return null;
         }
         var actualTypeIdx = instance.functionType(funcId);
         verifyIndirectCallByTypeIdx(actualTypeIdx, typeId, instance.module().typeSection());

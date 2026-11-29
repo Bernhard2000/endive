@@ -108,8 +108,14 @@ public final class Shaded {
         int funcId = table.requiredRef(funcTableIdx);
         Instance refInstance = table.instance(funcTableIdx);
         if (refInstance != null && refInstance != instance) {
-            throw new WasmEngineException(
-                    "Indirect tail-call to a different Machine implementation is not supported");
+            FunctionType actualType = refInstance.type(refInstance.functionType(funcId));
+            FunctionType expectedType = instance.type(typeId);
+            if (!FunctionType.matches(
+                    actualType, expectedType, refInstance.module().typeSection())) {
+                throw throwIndirectCallTypeMismatch();
+            }
+            instance.setTailCall(refInstance, funcId, args, null);
+            return;
         }
         int actualTypeIdx = instance.functionType(funcId);
         if (actualTypeIdx != typeId
@@ -131,8 +137,14 @@ public final class Shaded {
         int funcId = table.requiredRef(funcTableIdx);
         Instance refInstance = table.instance(funcTableIdx);
         if (refInstance != null && refInstance != instance) {
-            throw new WasmEngineException(
-                    "Indirect tail-call to a different Machine implementation is not supported");
+            FunctionType actualType = refInstance.type(refInstance.functionType(funcId));
+            FunctionType expectedType = instance.type(typeId);
+            if (!FunctionType.matches(
+                    actualType, expectedType, refInstance.module().typeSection())) {
+                throw throwIndirectCallTypeMismatch();
+            }
+            instance.setTailCall(refInstance, funcId, args, refArgs);
+            return;
         }
         int actualTypeIdx = instance.functionType(funcId);
         if (actualTypeIdx != typeId
@@ -148,23 +160,11 @@ public final class Shaded {
     }
 
     public static long[] resolveTailCall(Instance instance) {
-        int funcId = instance.tailCallFuncId();
-        long[] args = instance.tailCallArgs();
-        Object[] refArgs = instance.tailCallRefArgs();
-        instance.clearTailCall();
-        if (refArgs == null) {
-            return instance.getMachine().call(funcId, args);
-        }
-        // no ref results, but the callee can still take ref arguments
-        return instance.getMachine().callWithRefs(funcId, args, refArgs).longs();
+        return Instance.resolveTailCall(instance);
     }
 
     public static CallResult resolveTailCallWithRefs(Instance instance) {
-        int funcId = instance.tailCallFuncId();
-        long[] args = instance.tailCallArgs();
-        Object[] refArgs = instance.tailCallRefArgs();
-        instance.clearTailCall();
-        return instance.getMachine().callWithRefs(funcId, args, refArgs);
+        return Instance.resolveTailCallWithRefs(instance);
     }
 
     public static boolean isRefNull(int ref) {

@@ -75,11 +75,13 @@ public class Instance implements AutoCloseable {
     private TailCallPending tailCallPending;
 
     static final class TailCallPending {
+        final Instance targetInstance;
         final int funcId;
         final long[] args;
         final Object[] refArgs;
 
-        TailCallPending(int funcId, long[] args, Object[] refArgs) {
+        TailCallPending(Instance targetInstance, int funcId, long[] args, Object[] refArgs) {
+            this.targetInstance = targetInstance;
             this.funcId = funcId;
             this.args = args;
             this.refArgs = refArgs;
@@ -587,6 +589,10 @@ public class Instance implements AutoCloseable {
         return tailCallPending != null;
     }
 
+    public Instance tailCallInstance() {
+        return tailCallPending.targetInstance;
+    }
+
     public int tailCallFuncId() {
         return tailCallPending.funcId;
     }
@@ -600,19 +606,62 @@ public class Instance implements AutoCloseable {
     }
 
     public void setTailCall(int funcId, long[] args) {
-        setTailCall(funcId, args, null);
+        setTailCall(this, funcId, args, null);
     }
 
     public void setTailCall(int funcId, long[] args, Object[] refArgs) {
+        setTailCall(this, funcId, args, refArgs);
+    }
+
+    public void setTailCall(Instance targetInstance, int funcId, long[] args, Object[] refArgs) {
         // a cycle of compiled tail calls runs no backward branch or ordinary call, which poll
         if (Thread.currentThread().isInterrupted()) {
             throw new WasmInterruptedException("Thread interrupted");
         }
-        this.tailCallPending = new TailCallPending(funcId, args, refArgs);
+        this.tailCallPending = new TailCallPending(targetInstance, funcId, args, refArgs);
     }
 
     public void clearTailCall() {
         this.tailCallPending = null;
+    }
+
+    /**
+     * Runs the cross-instance tail-call trampoline starting from the pending tail call on {@code
+     * instance} until a call returns normally without scheduling another tail call.
+     */
+    public static long[] resolveTailCall(Instance instance) {
+        Instance current = instance;
+        while (true) {
+            Instance target = current.tailCallInstance();
+            int funcId = current.tailCallFuncId();
+            long[] args = current.tailCallArgs();
+            Object[] refArgs = current.tailCallRefArgs();
+            current.clearTailCall();
+            long[] result = target.getMachine().callStep(funcId, args, refArgs);
+            if (!target.isTailCallPending()) {
+                return result;
+            }
+            current = target;
+        }
+    }
+
+    /**
+     * Reference-aware counterpart to {@link #resolveTailCall(Instance)}.
+     */
+    public static CallResult resolveTailCallWithRefs(Instance instance) {
+        Instance current = instance;
+        while (true) {
+            Instance target = current.tailCallInstance();
+            int funcId = current.tailCallFuncId();
+            long[] args = current.tailCallArgs();
+            Object[] refArgs = current.tailCallRefArgs();
+            current.clearTailCall();
+            CallResult result = target.getMachine().callWithRefsStep(funcId, args, refArgs);
+            if (!target.isTailCallPending()) {
+                return result;
+            }
+            current = target;
+        }
     }
 
     void onExecution(Instruction instruction, MStack stack) {

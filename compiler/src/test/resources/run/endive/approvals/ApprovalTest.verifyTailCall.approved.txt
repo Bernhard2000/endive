@@ -31,6 +31,15 @@ public final class run/endive/$gen/CompiledMachine implements run/endive/runtime
     ALOAD 4
     INVOKEVIRTUAL run/endive/runtime/Instance.isTailCallPending ()Z
     IFEQ L1
+    ALOAD 4
+    INVOKEVIRTUAL run/endive/runtime/Instance.tailCallInstance ()Lrun/endive/runtime/Instance;
+    ALOAD 4
+    IF_ACMPEQ L4
+    POP
+    ALOAD 4
+    INVOKESTATIC run/endive/runtime/Instance.resolveTailCall (Lrun/endive/runtime/Instance;)[J
+    GOTO L1
+   L4
     POP
     ALOAD 4
     INVOKEVIRTUAL run/endive/runtime/Instance.tailCallFuncId ()I
@@ -67,6 +76,15 @@ public final class run/endive/$gen/CompiledMachine implements run/endive/runtime
     ALOAD 4
     INVOKEVIRTUAL run/endive/runtime/Instance.isTailCallPending ()Z
     IFEQ L1
+    ALOAD 4
+    INVOKEVIRTUAL run/endive/runtime/Instance.tailCallInstance ()Lrun/endive/runtime/Instance;
+    ALOAD 4
+    IF_ACMPEQ L4
+    POP
+    ALOAD 4
+    INVOKESTATIC run/endive/runtime/Instance.resolveTailCall (Lrun/endive/runtime/Instance;)[J
+    GOTO L1
+   L4
     POP
     ALOAD 4
     INVOKEVIRTUAL run/endive/runtime/Instance.tailCallFuncId ()I
@@ -92,6 +110,56 @@ public final class run/endive/$gen/CompiledMachine implements run/endive/runtime
     ALOAD 2
     ALOAD 3
     INVOKEVIRTUAL run/endive/$gen/CompiledMachine.call (I[J[Ljava/lang/Object;)[J
+    ACONST_NULL
+    INVOKESTATIC run/endive/runtime/CallResult.of ([J[Ljava/lang/Object;)Lrun/endive/runtime/CallResult;
+    ARETURN
+
+  public callStep(I[J[Ljava/lang/Object;)[J
+    TRYCATCHBLOCK L0 L1 L2 java/lang/StackOverflowError
+   L0
+    ALOAD 0
+    GETFIELD run/endive/$gen/CompiledMachine.instance : Lrun/endive/runtime/Instance;
+    ASTORE 4
+   L3
+    ALOAD 4
+    DUP
+    INVOKEVIRTUAL run/endive/runtime/Instance.memory ()Lrun/endive/runtime/Memory;
+    ILOAD 1
+    ALOAD 2
+    ALOAD 3
+    INVOKESTATIC run/endive/$gen/CompiledMachineMachineCall.call (Lrun/endive/runtime/Instance;Lrun/endive/runtime/Memory;I[J[Ljava/lang/Object;)[J
+    ALOAD 4
+    INVOKEVIRTUAL run/endive/runtime/Instance.isTailCallPending ()Z
+    IFEQ L1
+    ALOAD 4
+    INVOKEVIRTUAL run/endive/runtime/Instance.tailCallInstance ()Lrun/endive/runtime/Instance;
+    ALOAD 4
+    IF_ACMPNE L1
+    POP
+    ALOAD 4
+    INVOKEVIRTUAL run/endive/runtime/Instance.tailCallFuncId ()I
+    ISTORE 1
+    ALOAD 4
+    INVOKEVIRTUAL run/endive/runtime/Instance.tailCallArgs ()[J
+    ASTORE 2
+    ALOAD 4
+    INVOKEVIRTUAL run/endive/runtime/Instance.tailCallRefArgs ()[Ljava/lang/Object;
+    ASTORE 3
+    ALOAD 4
+    INVOKEVIRTUAL run/endive/runtime/Instance.clearTailCall ()V
+    GOTO L3
+   L1
+    ARETURN
+   L2
+    INVOKESTATIC run/endive/$gen/CompiledMachineShaded.throwCallStackExhausted (Ljava/lang/StackOverflowError;)Ljava/lang/RuntimeException;
+    ATHROW
+
+  public callWithRefsStep(I[J[Ljava/lang/Object;)Lrun/endive/runtime/CallResult;
+    ALOAD 0
+    ILOAD 1
+    ALOAD 2
+    ALOAD 3
+    INVOKEVIRTUAL run/endive/$gen/CompiledMachine.callStep (I[J[Ljava/lang/Object;)[J
     ACONST_NULL
     INVOKESTATIC run/endive/runtime/CallResult.of ([J[Ljava/lang/Object;)Lrun/endive/runtime/CallResult;
     ARETURN

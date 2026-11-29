@@ -691,7 +691,7 @@ public final class Compiler {
                 asm -> {
                     asm.aconst(null);
                     asm.store(3, OBJECT_TYPE); // refArgs = null
-                    compileMachineCall(internalClassName, asm, 3);
+                    compileMachineCall(internalClassName, asm, 3, false);
                 });
 
         // Machine.call(int, long[], Object[]) implementation — 3-arg overload
@@ -701,7 +701,7 @@ public final class Compiler {
                 "call",
                 methodType(long[].class, int.class, long[].class, Object[].class),
                 false,
-                asm -> compileMachineCall(internalClassName, asm, 3));
+                asm -> compileMachineCall(internalClassName, asm, 3, false));
 
         // Machine.callWithRefs(int, long[], Object[]) implementation
         // Dispatches directly to compiled callWithRefs_N bridges (or call_N for non-ref
@@ -712,7 +712,25 @@ public final class Compiler {
                 "callWithRefs",
                 methodType(CallResult.class, int.class, long[].class, Object[].class),
                 false,
-                asm -> compileMachineCallWithRefs(internalClassName, asm));
+                asm -> compileMachineCallWithRefs(internalClassName, asm, false));
+
+        if (moduleHasTailCalls) {
+            // Machine.callStep / callWithRefsStep: resolve same-instance tail calls locally
+            // and return cross-instance tail calls to the enclosing trampoline.
+            emitFunction(
+                    classWriter,
+                    "callStep",
+                    methodType(long[].class, int.class, long[].class, Object[].class),
+                    false,
+                    asm -> compileMachineCall(internalClassName, asm, 3, true));
+
+            emitFunction(
+                    classWriter,
+                    "callWithRefsStep",
+                    methodType(CallResult.class, int.class, long[].class, Object[].class),
+                    false,
+                    asm -> compileMachineCallWithRefs(internalClassName, asm, true));
+        }
 
         // call_indirect_xxx() bridges for native CALL_INDIRECT
         // When using bridge classes, these methods are on separate classes
@@ -881,7 +899,7 @@ public final class Compiler {
     //
     // refArgsSlot: the local variable slot holding Object[] refArgs
     private void compileMachineCall(
-            String internalClassName, InstructionAdapter asm, int refArgsSlot) {
+            String internalClassName, InstructionAdapter asm, int refArgsSlot, boolean isStep) {
 
         // handle modules with no functions
         if (functionTypes.isEmpty()) {
@@ -900,7 +918,7 @@ public final class Compiler {
             asm.lookupswitch(invalid, keys, labels);
             for (int i = 0; i < interpretedFunctions.size(); i++) {
                 // case 0:
-                //    return this.compilerInterpreterMachine.call(var1, var2, refArgs);
+                //    return this.compilerInterpreterMachine.call[Step](var1, var2, refArgs);
                 asm.mark(labels[i]);
 
                 asm.load(0, OBJECT_TYPE);
@@ -915,7 +933,7 @@ public final class Compiler {
                 asm.visitMethodInsn(
                         Opcodes.INVOKEVIRTUAL,
                         AOT_INTERPRETER_MACHINE_TYPE.getInternalName(),
-                        "call",
+                        isStep ? "callStep" : "call",
                         getMethodDescriptor(AOT_INTERPRETER_MACHINE_CALL),
                         false);
                 asm.areturn(OBJECT_TYPE);
@@ -929,7 +947,8 @@ public final class Compiler {
                     asm,
                     refArgsSlot,
                     "call",
-                    MACHINE_CALL_METHOD_TYPE_WITH_REFS);
+                    MACHINE_CALL_METHOD_TYPE_WITH_REFS,
+                    isStep);
         } else {
             compileMachineCallSimple(internalClassName, asm, refArgsSlot);
         }
@@ -966,7 +985,8 @@ public final class Compiler {
     // implements the body of:
     // public CallResult callWithRefs(int funcId, long[] args, Object[] refArgs)
     // Locals: 0=this, 1=funcId, 2=args, 3=refArgs
-    private void compileMachineCallWithRefs(String internalClassName, InstructionAdapter asm) {
+    private void compileMachineCallWithRefs(
+            String internalClassName, InstructionAdapter asm, boolean isStep) {
 
         // handle modules with no functions
         if (functionTypes.isEmpty()) {
@@ -976,7 +996,7 @@ public final class Compiler {
             return;
         }
 
-        // Interpreted functions: delegate to compilerInterpreterMachine.callWithRefs()
+        // Interpreted functions: delegate to compilerInterpreterMachine.callWithRefs[Step]()
         if (!interpretedFunctions.isEmpty()) {
             Label invalid = new Label();
             int[] keys = interpretedFunctions.stream().mapToInt(x -> x).sorted().toArray();
@@ -996,7 +1016,7 @@ public final class Compiler {
                 asm.load(3, OBJECT_TYPE);
                 asm.invokevirtual(
                         AOT_INTERPRETER_MACHINE_TYPE.getInternalName(),
-                        "callWithRefs",
+                        isStep ? "callWithRefsStep" : "callWithRefs",
                         Type.getMethodDescriptor(
                                 Type.getType(CallResult.class),
                                 INT_TYPE,
@@ -1010,7 +1030,12 @@ public final class Compiler {
 
         if (moduleHasObjectRefs && moduleHasTailCalls) {
             compileMachineCallWithTailCalls(
-                    internalClassName, asm, 3, "callWithRefs", MACHINE_CALL_WITH_REFS_METHOD_TYPE);
+                    internalClassName,
+                    asm,
+                    3,
+                    "callWithRefs",
+                    MACHINE_CALL_WITH_REFS_METHOD_TYPE,
+                    isStep);
         } else if (moduleHasObjectRefs) {
             // Module has Object refs: dispatch through MachineCall.callWithRefs()
             // which routes to callWithRefs_N for ref functions and wraps call_N for non-ref
@@ -1038,14 +1063,14 @@ public final class Compiler {
             emitInvokeStatic(asm, THROW_CALL_STACK_EXHAUSTED);
             asm.athrow();
         } else {
-            // No Object refs in module: wrap call() result in CallResult(longs, null)
+            // No Object refs in module: wrap call[Step]() result in CallResult(longs, null)
             asm.load(0, OBJECT_TYPE);
             asm.load(1, INT_TYPE);
             asm.load(2, OBJECT_TYPE);
             asm.load(3, OBJECT_TYPE);
             asm.invokevirtual(
                     internalClassName,
-                    "call",
+                    isStep ? "callStep" : "call",
                     Type.getMethodDescriptor(
                             LONG_ARRAY_TYPE,
                             INT_TYPE,
@@ -1065,6 +1090,9 @@ public final class Compiler {
     //       try {
     //           long[] result = MachineCall.call(inst, inst.memory(), funcId, args);
     //           if (!inst.isTailCallPending()) return result;
+    //           if (inst.tailCallInstance() != inst) {
+    //               return isStep ? result : Instance.resolveTailCall(inst);
+    //           }
     //           funcId = inst.tailCallFuncId();
     //           args = inst.tailCallArgs();
     //           inst.clearTailCall();
@@ -1077,7 +1105,8 @@ public final class Compiler {
             InstructionAdapter asm,
             int refArgsSlot,
             String machineCall,
-            MethodType machineCallType) {
+            MethodType machineCallType,
+            boolean isStep) {
         Label start = new Label();
         Label end = new Label();
         Label soeCatch = new Label();
@@ -1115,6 +1144,31 @@ public final class Compiler {
         Label returnResult = new Label();
         asm.ifeq(returnResult);
 
+        asm.load(instanceLocal, OBJECT_TYPE);
+        asm.invokevirtual(
+                getInternalName(Instance.class),
+                "tailCallInstance",
+                getMethodDescriptor(INSTANCE_TYPE),
+                false);
+        asm.load(instanceLocal, OBJECT_TYPE);
+        if (isStep) {
+            asm.ifacmpne(returnResult);
+        } else {
+            Label sameInstance = new Label();
+            asm.ifacmpeq(sameInstance);
+            asm.pop();
+            asm.load(instanceLocal, OBJECT_TYPE);
+            boolean isWithRefs = "callWithRefs".equals(machineCall);
+            asm.invokestatic(
+                    getInternalName(Instance.class),
+                    isWithRefs ? "resolveTailCallWithRefs" : "resolveTailCall",
+                    getMethodDescriptor(
+                            isWithRefs ? Type.getType(CallResult.class) : LONG_ARRAY_TYPE,
+                            INSTANCE_TYPE),
+                    false);
+            asm.goTo(returnResult);
+            asm.mark(sameInstance);
+        }
         asm.pop();
         asm.load(instanceLocal, OBJECT_TYPE);
         asm.invokevirtual(
