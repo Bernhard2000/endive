@@ -85,6 +85,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodTooLargeException;
+import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.InstructionAdapter;
@@ -197,7 +198,7 @@ public final class Compiler {
     private final boolean moduleHasObjectRefs;
     private final String[] methodNames;
     private final Map<Integer, MethodSplitter.Plan> splitPlans;
-    // Explicit ownership works with arbitrary MethodPrefixers and all generated helper names.
+    // Scoped to the FuncGroup class currently being emitted; works with arbitrary MethodPrefixers.
     private final Map<String, Integer> splitMethodOwners = new HashMap<>();
     private final Set<String> splitDrivers = new HashSet<>();
     private final Map<Integer, Integer> splitReplans = new HashMap<>();
@@ -311,8 +312,22 @@ public final class Compiler {
         return -1;
     }
 
-    private static String splitMethodKey(String owner, String name) {
-        return owner.replace('.', '/') + "." + name;
+    private static final class SplitMethodTooLargeException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private final String method;
+
+        SplitMethodTooLargeException(String owner, String method, int size) {
+            super(
+                    "Split method "
+                            + owner
+                            + "."
+                            + method
+                            + " has "
+                            + size
+                            + " bytes; budget is "
+                            + MethodSplitter.MAX_CHUNK_SIZE);
+            this.method = method;
+        }
     }
 
     private Set<Integer> collectCallRefTypeIds() {
@@ -428,7 +443,13 @@ public final class Compiler {
         return new CompilerResult(collector, Set.copyOf(interpretedFunctions));
     }
 
+    private void clearSplitTracking() {
+        splitMethodOwners.clear();
+        splitDrivers.clear();
+    }
+
     private void compileExtraClasses() {
+        clearSplitTracking();
         createShadedClass(className, collector);
 
         // When call_indirect methods are moved to bridge classes, compile them first
@@ -467,41 +488,37 @@ public final class Compiler {
                                 (collector, start, end, chunkSize) -> {
                                     maxFunctionsPerClass = chunkSize;
                                     String className = classNameForFuncGroup(this.className, start);
+                                    clearSplitTracking();
                                     compileExtraClass(
                                             collector,
                                             className,
                                             emitFunctionGroup(
                                                     start, end, internalClassName(this.className)));
+                                    clearSplitTracking();
                                 });
                 break;
             } catch (MethodTooLargeException | SplitMethodTooLargeException e) {
                 String methodName =
                         e instanceof MethodTooLargeException
                                 ? ((MethodTooLargeException) e).getMethodName()
-                                : ((SplitMethodTooLargeException) e).getMethodName();
-                String owner =
-                        e instanceof MethodTooLargeException
-                                ? ((MethodTooLargeException) e).getClassName()
-                                : ((SplitMethodTooLargeException) e).getClassName();
-                String key = splitMethodKey(owner, methodName);
-                int funcId = splitMethodOwners.getOrDefault(key, funcIdForMethodName(methodName));
+                                : ((SplitMethodTooLargeException) e).method;
+                int funcId =
+                        splitMethodOwners.getOrDefault(methodName, funcIdForMethodName(methodName));
+                boolean isDriver = splitDrivers.contains(methodName);
+                clearSplitTracking();
                 if (funcId >= 0) {
                     var plan = splitPlans.get(funcId);
-                    if (plan != null
-                            && splitDrivers.contains(key)
-                            && plan.retryDriver(
-                                    methodName,
-                                    methodName(funcId),
-                                    Math.min(HUGE_METHOD_LIMIT, 48000))) {
-                        // loadChunkedClass owns temporary output: none from this attempt escaped.
-                        maxFunctionsPerClass = originalMaxFunctionsPerClass;
-                        continue;
-                    }
-                    if (plan != null
-                            && (!plan.isTrampoline() || !splitDrivers.contains(key))
-                            && replanSplit(funcId, plan)) {
-                        maxFunctionsPerClass = originalMaxFunctionsPerClass;
-                        continue;
+                    if (plan != null) {
+                        boolean retried =
+                                isDriver
+                                        ? plan.retryDriver(MethodSplitter.MAX_CHUNK_SIZE)
+                                        : replanSplit(funcId, plan);
+                        if (retried) {
+                            // loadChunkedClass owns temporary output: none from this attempt
+                            // escaped.
+                            maxFunctionsPerClass = originalMaxFunctionsPerClass;
+                            continue;
+                        }
                     }
                     String functionDescription = "WASM function index: " + funcId;
                     if (module.nameSection() != null) {
@@ -1345,13 +1362,12 @@ public final class Compiler {
         // estimate-based sizing, so an oversized chunk stays compiled rather than failing.
         if (!splitMethodOwners.isEmpty()) {
             for (var entry : MethodCodeSizes.read(bytes).entrySet()) {
-                String key = splitMethodKey(name, entry.getKey());
-                Integer owner = splitMethodOwners.get(key);
+                String method = entry.getKey();
+                Integer owner = splitMethodOwners.get(method);
                 if (owner != null
-                        && !interpretedFunctions.contains(owner)
-                        && (splitDrivers.contains(key) || entry.getKey().equals(methodName(owner)))
-                        && entry.getValue() > Math.min(HUGE_METHOD_LIMIT, 48000)) {
-                    throw new SplitMethodTooLargeException(name, entry.getKey(), entry.getValue());
+                        && (splitDrivers.contains(method) || method.equals(methodName(owner)))
+                        && entry.getValue() > MethodSplitter.MAX_CHUNK_SIZE) {
+                    throw new SplitMethodTooLargeException(name, method, entry.getValue());
                 }
             }
         }
@@ -2167,33 +2183,27 @@ public final class Compiler {
         var splitPlan = splitPlans.get(funcId);
         if (splitPlan != null) {
             var frameCtx = newContext(funcId, type, body, analysis, internalClassName, true);
-            String owner = ctx.classNameForFuncGroup(ctx.internalClassName(), funcId);
-            splitMethodOwners.put(splitMethodKey(owner, methodName(funcId)), funcId);
+            String rootName = methodName(funcId);
+            splitMethodOwners.put(rootName, funcId);
             if (splitPlan.isTrampoline()) {
-                splitDrivers.add(splitMethodKey(owner, methodName(funcId)));
+                splitDrivers.add(rootName);
             }
             ClassVisitor ownedWriter =
                     new ClassVisitor(Opcodes.ASM9, classWriter) {
                         @Override
-                        public org.objectweb.asm.MethodVisitor visitMethod(
+                        public MethodVisitor visitMethod(
                                 int access,
                                 String name,
                                 String descriptor,
                                 String signature,
                                 String[] exceptions) {
-                            splitMethodOwners.put(splitMethodKey(owner, name), funcId);
+                            splitMethodOwners.put(name, funcId);
                             return super.visitMethod(
                                     access, name, descriptor, signature, exceptions);
                         }
                     };
             MethodSplitter.emit(
-                    splitPlan,
-                    ownedWriter,
-                    ctx,
-                    frameCtx,
-                    instructions,
-                    asm,
-                    name -> splitDrivers.add(splitMethodKey(owner, name)));
+                    splitPlan, ownedWriter, ctx, frameCtx, instructions, asm, splitDrivers::add);
             return;
         }
 

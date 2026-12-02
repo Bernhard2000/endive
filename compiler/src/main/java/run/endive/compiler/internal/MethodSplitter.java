@@ -38,6 +38,7 @@ import java.util.NavigableSet;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Label;
@@ -76,15 +77,21 @@ final class MethodSplitter {
         // Zero keeps the flat fast path. On an exact overrun, retry with bounded fanout.
         int driverCapacity;
 
-        boolean retryDriver(String method, String root, int budget) {
+        boolean retryDriver(int budget) {
             if (!trampoline) {
                 return false;
             }
             if (driverCapacity == 0) {
-                driverCapacity = TrampolineDriverEmitter.capacity(budget);
+                if (starts.length <= 2) {
+                    return false;
+                }
+                driverCapacity =
+                        Math.min(
+                                TrampolineDriverEmitter.capacity(budget),
+                                Integer.highestOneBit(starts.length - 1));
                 return true;
             }
-            if (!method.equals(root) && driverCapacity > 2) {
+            if (driverCapacity > 2) {
                 driverCapacity /= 2;
                 return true;
             }
@@ -118,7 +125,7 @@ final class MethodSplitter {
 
     private static final int MIN_INSTRUCTIONS = 200;
     // Sizes are estimates, so stay well under the JVM's 64 KB even with a raised limit.
-    private static final int MAX_CHUNK_SIZE = Math.min(Compiler.HUGE_METHOD_LIMIT, 48000);
+    static final int MAX_CHUNK_SIZE = Math.min(Compiler.HUGE_METHOD_LIMIT, 48000);
     private static final int SWITCH_CUT_MIN_TARGETS = 8;
     private static final int MAX_TRAMPOLINE_CHUNKS = 4096;
     private static final int MAX_SPILL = 8;
@@ -225,7 +232,7 @@ final class MethodSplitter {
             Context frameCtx,
             List<CompilerInstruction> instructions,
             InstructionAdapter asm,
-            java.util.function.Consumer<String> registerDriver) {
+            Consumer<String> registerDriver) {
         if (plan.trampoline) {
             new MethodSplitter(frameCtx, instructions)
                     .emitTrampoline(plan, classWriter, ctx, asm, registerDriver);
@@ -747,7 +754,7 @@ final class MethodSplitter {
             ClassVisitor classWriter,
             Context entryCtx,
             InstructionAdapter asm,
-            java.util.function.Consumer<String> registerDriver) {
+            Consumer<String> registerDriver) {
         int chunks = plan.starts.length;
         int maxSpill = 0;
         for (ValType[] stack : plan.entryStacks) {

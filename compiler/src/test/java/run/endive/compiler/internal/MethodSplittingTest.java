@@ -9,7 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -101,9 +103,7 @@ public class MethodSplittingTest {
                 if (name.startsWith("chunk")
                         || name.startsWith("dispatch")
                         || name.equals("typed_wide_0")) {
-                    assertTrue(
-                            entry.getValue() <= Math.min(Compiler.HUGE_METHOD_LIMIT, 48000),
-                            entry.toString());
+                    assertTrue(entry.getValue() <= MethodSplitter.MAX_CHUNK_SIZE, entry.toString());
                     chunks += name.startsWith("chunk") ? 1 : 0;
                     groups += name.startsWith("dispatch") ? 1 : 0;
                 }
@@ -142,46 +142,7 @@ public class MethodSplittingTest {
                                 .withMethodPrefixer((id, m) -> "arbitrary.prefix")
                                 .withInterpreterFallback(policy)
                                 .withClassCollectorFactory(
-                                        () ->
-                                                new ClassLoadingCollector() {
-                                                    @Override
-                                                    public void put(String name, byte[] bytes) {
-                                                        if (name.contains("FuncGroup")) {
-                                                            Map<String, Integer> methods =
-                                                                    MethodCodeSizes.read(bytes);
-                                                            boolean split =
-                                                                    methods.keySet().stream()
-                                                                            .anyMatch(
-                                                                                    n ->
-                                                                                            n
-                                                                                                    .startsWith(
-                                                                                                            "chunk"));
-                                                            if (split) {
-                                                                String target =
-                                                                        helper
-                                                                                ? methods
-                                                                                        .keySet()
-                                                                                        .stream()
-                                                                                        .filter(
-                                                                                                n ->
-                                                                                                        n
-                                                                                                                .startsWith(
-                                                                                                                        "dispatch"))
-                                                                                        .findFirst()
-                                                                                        .orElse(
-                                                                                                null)
-                                                                                : "arbitrary_prefix_0";
-                                                                if (target != null) {
-                                                                    attempts.incrementAndGet();
-                                                                    throw new MethodTooLargeException(
-                                                                            name, target, "",
-                                                                            70000);
-                                                                }
-                                                            }
-                                                        }
-                                                        super.put(name, bytes);
-                                                    }
-                                                })
+                                        () -> throwingCollector(helper, attempts))
                                 .build();
                 // Force grouping in this small ownership fixture; exact fit/retry is tested above.
                 if (helper) {
@@ -197,7 +158,7 @@ public class MethodSplittingTest {
                         assertTrue(e.getMessage().contains("WASM function index: 0"));
                     } else {
                         result = compiler.compile();
-                        assertEquals(java.util.Set.of(0), result.interpretedFunctions());
+                        assertEquals(Set.of(0), result.interpretedFunctions());
                     }
                 } finally {
                     System.setErr(previous);
@@ -263,7 +224,7 @@ public class MethodSplittingTest {
         try {
             while (!entered && worker.isAlive() && System.nanoTime() < deadline) {
                 entered =
-                        java.util.Arrays.stream(worker.getStackTrace())
+                        Arrays.stream(worker.getStackTrace())
                                 .anyMatch(
                                         e ->
                                                 e.getMethodName().startsWith("chunk")
@@ -283,17 +244,13 @@ public class MethodSplittingTest {
                 failure.get() instanceof WasmInterruptedException, String.valueOf(failure.get()));
     }
 
-    @Test
-    public void oversizedRealParameterPrologueRefusesOrFallsBack() {
-        if (Compiler.HUGE_METHOD_LIMIT > 1500) {
-            return; // The separate lowered-budget Maven run exercises this case.
-        }
+    private static byte[] manyParamLoopModule(int params, int blocks) {
         var module = new ByteArrayOutputStream();
         module.writeBytes(new byte[] {0, 97, 115, 109, 1, 0, 0, 0});
         var type = new ByteArrayOutputStream();
         type.writeBytes(new byte[] {1, 0x60});
-        leb(type, 240);
-        for (int i = 0; i < 240; i++) {
+        leb(type, params);
+        for (int i = 0; i < params; i++) {
             type.write(0x7f);
         }
         type.writeBytes(new byte[] {1, 0x7f});
@@ -302,7 +259,7 @@ public class MethodSplittingTest {
         section(module, 7, new byte[] {1, 3, 'r', 'u', 'n', 0, 0});
         var body = new ByteArrayOutputStream();
         body.writeBytes(new byte[] {0, 3, 0x40});
-        for (int i = 0; i < 2000; i++) {
+        for (int i = 0; i < blocks; i++) {
             body.writeBytes(new byte[] {2, 0x40, 0x20, 0, 0x0d, 0, 0x0b});
         }
         body.writeBytes(new byte[] {0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x20, 0, 0x0b});
@@ -311,7 +268,15 @@ public class MethodSplittingTest {
         leb(code, body.size());
         code.writeBytes(body.toByteArray());
         section(module, 10, code.toByteArray());
-        var wasm = Parser.parse(module.toByteArray());
+        return module.toByteArray();
+    }
+
+    @Test
+    public void oversizedRealParameterPrologueRefusesOrFallsBack() {
+        if (Compiler.HUGE_METHOD_LIMIT > 1500) {
+            return; // The separate lowered-budget Maven run exercises this case.
+        }
+        var wasm = Parser.parse(manyParamLoopModule(240, 2000));
         var failure =
                 assertThrows(
                         WasmEngineException.class,
@@ -330,7 +295,7 @@ public class MethodSplittingTest {
                             .withInterpreterFallback(policy)
                             .build()
                             .compile();
-            assertEquals(java.util.Set.of(0), result.interpretedFunctions());
+            assertEquals(Set.of(0), result.interpretedFunctions());
             var instance =
                     Instance.builder(wasm)
                             .withMachineFactory(
@@ -340,6 +305,66 @@ public class MethodSplittingTest {
             args[0] = 1;
             assertArrayEquals(new long[] {0}, instance.export("run").apply(args));
         }
+    }
+
+    @Test
+    public void retryDriverGroupsAndHalvesForSmallChunkCounts() {
+        var compiler =
+                Compiler.builder(Parser.parse(loopModule(4000)))
+                        .withMethodSplitting(true)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .build();
+        var plan = splitPlan(compiler, 0);
+        assertTrue(plan.isTrampoline());
+        assertTrue(plan.chunkCount() > 2);
+        int expected =
+                Math.min(
+                        TrampolineDriverEmitter.capacity(MethodSplitter.MAX_CHUNK_SIZE),
+                        Integer.highestOneBit(plan.chunkCount() - 1));
+        assertTrue(plan.retryDriver(MethodSplitter.MAX_CHUNK_SIZE));
+        assertEquals(expected, plan.driverCapacity);
+        assertTrue(plan.driverCapacity < plan.chunkCount());
+        while (plan.driverCapacity > 2) {
+            int previous = plan.driverCapacity;
+            assertTrue(plan.retryDriver(MethodSplitter.MAX_CHUNK_SIZE));
+            assertEquals(previous / 2, plan.driverCapacity);
+        }
+        assertFalse(plan.retryDriver(MethodSplitter.MAX_CHUNK_SIZE));
+    }
+
+    @Test
+    public void rootOverrunWithFewChunksGroupsAndFits() {
+        if (Compiler.HUGE_METHOD_LIMIT > 1500) {
+            return; // The separate lowered-budget Maven run exercises this case.
+        }
+        // 130 params (~1100 B prologue) + ~40 chunks (< capacity 64) overruns flat, then groups.
+        var wasm = Parser.parse(manyParamLoopModule(130, 5000));
+        var result =
+                Compiler.builder(wasm)
+                        .withMethodSplitting(true)
+                        .withInterpreterFallback(InterpreterFallback.FAIL)
+                        .build()
+                        .compile();
+        assertTrue(result.interpretedFunctions().isEmpty());
+        int groups = 0;
+        for (var bytes : result.classBytes().values()) {
+            for (var entry : MethodCodeSizes.read(bytes).entrySet()) {
+                String name = entry.getKey();
+                if (name.startsWith("dispatch") || name.equals("func_0")) {
+                    assertTrue(entry.getValue() <= MethodSplitter.MAX_CHUNK_SIZE, entry.toString());
+                    groups += name.startsWith("dispatch") ? 1 : 0;
+                }
+            }
+        }
+        assertTrue(groups > 0, "root overrun must trigger grouped dispatch");
+        var instance =
+                Instance.builder(wasm)
+                        .withMachineFactory(
+                                ((ClassLoadingCollector) result.collector()).machineFactory())
+                        .build();
+        long[] args = new long[130];
+        args[0] = 2;
+        assertArrayEquals(new long[] {0}, instance.export("run").apply(args));
     }
 
     // One br_table switch whose cases fall through into each other. Every case target lies in a
@@ -396,7 +421,7 @@ public class MethodSplittingTest {
                         .build()
                         .compile();
         assertTrue(result.interpretedFunctions().isEmpty());
-        int limit = Math.min(Compiler.HUGE_METHOD_LIMIT, 48000);
+        int limit = MethodSplitter.MAX_CHUNK_SIZE;
         int oversizedChunks = 0;
         for (var bytes : result.classBytes().values()) {
             for (var entry : MethodCodeSizes.read(bytes).entrySet()) {
@@ -425,17 +450,48 @@ public class MethodSplittingTest {
         }
     }
 
-    private static void forceGroups(Compiler compiler) {
+    private static ClassLoadingCollector throwingCollector(boolean helper, AtomicInteger attempts) {
+        return new ClassLoadingCollector() {
+            @Override
+            public void put(String name, byte[] bytes) {
+                if (name.contains("FuncGroup")) {
+                    Map<String, Integer> methods = MethodCodeSizes.read(bytes);
+                    boolean split = methods.keySet().stream().anyMatch(n -> n.startsWith("chunk"));
+                    if (split) {
+                        String target =
+                                helper
+                                        ? methods.keySet().stream()
+                                                .filter(n -> n.startsWith("dispatch"))
+                                                .findFirst()
+                                                .orElse(null)
+                                        : "arbitrary_prefix_0";
+                        if (target != null) {
+                            attempts.incrementAndGet();
+                            throw new MethodTooLargeException(name, target, "", 70000);
+                        }
+                    }
+                }
+                super.put(name, bytes);
+            }
+        };
+    }
+
+    private static MethodSplitter.Plan splitPlan(Compiler compiler, int funcId) {
         try {
             var field = Compiler.class.getDeclaredField("splitPlans");
             field.setAccessible(true);
             @SuppressWarnings("unchecked")
             var plans = (Map<Integer, MethodSplitter.Plan>) field.get(compiler);
-            assertTrue(plans.get(0).isTrampoline());
-            plans.get(0).driverCapacity =
-                    Math.min(8, Integer.highestOneBit(plans.get(0).chunkCount() - 1));
+            return plans.get(funcId);
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
+    }
+
+    private static void forceGroups(Compiler compiler) {
+        var plan = splitPlan(compiler, 0);
+        assertTrue(plan.isTrampoline());
+        assertTrue(plan.chunkCount() > 2);
+        plan.driverCapacity = Math.min(8, Integer.highestOneBit(plan.chunkCount() - 1));
     }
 }

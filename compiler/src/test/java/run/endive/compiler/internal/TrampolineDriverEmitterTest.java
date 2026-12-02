@@ -65,12 +65,10 @@ public class TrampolineDriverEmitterTest {
     private static final class Driver {
         final Method root;
         final int pc;
-        final int count;
         final byte[] bytes;
 
         Driver(Class<?> result, int count, int capacity, int frame, int pc) throws Exception {
             this.pc = pc;
-            this.count = count;
             String owner = "run/endive/compiler/internal/DriverProbe";
             var writer = CompilerUtil.newClassWriter();
             writer.visit(Opcodes.V11, Opcodes.ACC_PUBLIC, owner, null, "java/lang/Object", null);
@@ -295,6 +293,17 @@ public class TrampolineDriverEmitterTest {
             }
             assertFalse(worker.isAlive());
             assertInstanceOf(WasmInterruptedException.class, failure.get());
+        }
+    }
+
+    @Test
+    public void invalidCapacityIsRejected() {
+        for (int bad : new int[] {-2, -1, 1, 3, 6}) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                            new TrampolineDriverEmitter(
+                                    "Owner", "func_0", 16, 0, bad, void.class, a -> {}, n -> {}));
         }
     }
 }

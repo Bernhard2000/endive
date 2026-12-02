@@ -39,6 +39,10 @@ final class TrampolineDriverEmitter {
             Class<?> result,
             Consumer<InstructionAdapter> defaultReturn,
             Consumer<String> registerDriver) {
+        if (capacity != 0 && (capacity < 2 || Integer.bitCount(capacity) != 1)) {
+            throw new IllegalArgumentException(
+                    "capacity must be 0 or a power of two >= 2: " + capacity);
+        }
         this.owner = owner;
         this.function = function;
         this.chunks = chunks;
@@ -126,8 +130,8 @@ final class TrampolineDriverEmitter {
             cases[k] = new Label();
         }
         asm.mark(loop);
-        // A group-local cycle must poll even when it never returns to its parent.
-        if (root || span == 1) {
+        // Poll before every chunk, including group-local cycles that never return to a parent.
+        if (span == 1) {
             emitInvokeStatic(asm, CHECK_INTERRUPTION);
         }
         if (root && span > 1) {

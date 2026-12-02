@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.classfile.Attributes;
 import java.lang.classfile.ClassFile;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -46,15 +47,25 @@ public class ChunkSizeTest {
         assertTrue(result.interpretedFunctions().isEmpty(), "size tests must not pass by fallback");
         var splitIds = new HashSet<Integer>();
         var trampolines = new HashSet<Integer>();
+        var methodSizes = new HashMap<String, Integer>();
         for (byte[] bytes : result.classBytes().values()) {
             for (var method : ClassFile.of().parse(bytes).methods()) {
                 String name = method.methodName().stringValue();
+                boolean interesting =
+                        name.startsWith("chunk")
+                                || name.startsWith("dispatch")
+                                || name.startsWith("func_");
+                if (!interesting) {
+                    continue;
+                }
                 if (name.startsWith("chunk")) {
                     splitIds.add(functionId(name));
                     if (name.startsWith("chunk0_")) {
                         trampolines.add(functionId(name));
                     }
                 }
+                int size = method.findAttribute(Attributes.code()).orElseThrow().codeLength();
+                methodSizes.put(name, size);
             }
         }
         assertFalse(splitIds.isEmpty());
@@ -65,20 +76,14 @@ public class ChunkSizeTest {
             // Forced grouping and automatic lowered-budget grouping have separate regressions.
         }
         var oversized = new ArrayList<String>();
-        for (byte[] bytes : result.classBytes().values()) {
-            for (var method : ClassFile.of().parse(bytes).methods()) {
-                String name = method.methodName().stringValue();
-                boolean splitMethod =
-                        (includeChunks && name.startsWith("chunk"))
-                                || name.startsWith("dispatch")
-                                || (name.startsWith("func_")
-                                        && splitIds.contains(functionId(name)));
-                if (splitMethod) {
-                    int size = method.findAttribute(Attributes.code()).orElseThrow().codeLength();
-                    if (size > LIMIT) {
-                        oversized.add(name + " " + size);
-                    }
-                }
+        for (var entry : methodSizes.entrySet()) {
+            String name = entry.getKey();
+            boolean splitMethod =
+                    (includeChunks && name.startsWith("chunk"))
+                            || name.startsWith("dispatch")
+                            || (name.startsWith("func_") && splitIds.contains(functionId(name)));
+            if (splitMethod && entry.getValue() > LIMIT) {
+                oversized.add(name + " " + entry.getValue());
             }
         }
         assertEquals(List.of(), oversized);

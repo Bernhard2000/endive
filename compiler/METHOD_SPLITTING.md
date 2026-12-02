@@ -19,7 +19,7 @@ module and `endive.hugeMethodLimit`.
   the function alone. `emit` generates the methods for a `Plan`.
 - `TrampolineDriverEmitter`: flat and hierarchical typed dispatch. It does not change chunk cuts.
 - `MethodCodeSizes`: reads exact final classfile `Code.code_length`; no size estimate is accepted
-  as proof that a generated split method fits.
+  as proof that a split root or dispatch helper fits.
 - `Compiler.planMethodSplits`: calls `plan` for every function and prints one `Info:` line per
   split function, unless `InterpreterFallback.SILENT` is set. It runs in the `Compiler`
   constructor, before any class is written.
@@ -186,10 +186,10 @@ Additional levels bound the root when the 4096-chunk maximum or a lowered budget
 At minimum fanout 2 the tree has at most 12 dispatch edges. Only a flat overrun enables grouping;
 a flat driver already inside the budget keeps the fast path.
 
-Every root and helper has explicit Wasm-function ownership keyed by emitted class and method,
-independent of method prefixing. A
-group overrun halves fanout down to 2 and retries from fresh temporary class output. There are at
-most nine grouped configurations (512 through 2), plus the initial flat attempt.
+Every root and helper has explicit Wasm-function ownership scoped to the `FuncGroup` class being
+emitted, independent of method prefixing. A grouped root or helper overrun halves fanout down to 2
+and retries from fresh temporary class output. There are at most nine grouped configurations (512
+through 2), plus the initial flat attempt.
 
 If a direct root overruns, exact feedback can replace the direct plan with a trampoline plan. A
 chunk that ASM refuses outright (over the JVM's 64 KiB method limit) can trigger a 25% smaller
@@ -199,9 +199,9 @@ cuts.
 
 If a grouped root still cannot fit (including a setup prologue too large for the budget), or
 bounded replanning cannot clear a hard ASM refusal, the original function follows FAIL/WARN/SILENT
-interpreter-fallback policy. Failed attempts are never merged into the accepted collector. Valid methods over the configured split
-budget are reported separately from ASM's hard method-size refusal; class constant-pool overflow
-retains its separate class-splitting recovery.
+interpreter-fallback policy. Failed attempts are never merged into the accepted collector. Valid
+methods over the configured split budget are reported separately from ASM's hard method-size
+refusal; class constant-pool overflow retains its separate class-splitting recovery.
 
 ## Names
 
