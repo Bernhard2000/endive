@@ -73,7 +73,8 @@ final class MethodSplitter {
         final int[] starts;
         // trampoline only: operand-stack types each chunk receives through the frame
         final ValType[][] entryStacks;
-        // trampoline only: chunks per driver, all of them when there are no sub-drivers
+        // trampoline: chunks per driver, all of them when there are no sub-drivers
+        // direct: br_table cases per switch helper, 0 when there are no helpers
         final int groupSize;
 
         private Plan(
@@ -127,6 +128,7 @@ final class MethodSplitter {
     private final Map<Long, Label> labels = new HashMap<>();
     private final Map<Long, Integer> labelPositions = new HashMap<>();
     private final Set<Long> visitedTargets = new HashSet<>();
+    private int directSwitchId;
 
     // bytecode size of the whole function after each instruction
     private int[] sizes;
@@ -189,9 +191,16 @@ final class MethodSplitter {
             return null;
         }
         boolean direct = splitter.canSplitDirect();
+        Plan firstDirect = null;
         Plan plan = null;
         for (int round = 0; round < MAX_PLAN_ROUNDS; round++) {
             int[] starts = direct ? splitter.planDirect(branches) : null;
+            if (starts == null && direct && firstDirect != null) {
+                Plan grouped = splitter.withSwitchGroups(firstDirect, frameCtx);
+                if (grouped != null) {
+                    return grouped;
+                }
+            }
             direct = starts != null;
             Plan next =
                     starts != null
@@ -201,7 +210,10 @@ final class MethodSplitter {
                 break;
             }
             plan = next;
-            if (!splitter.addExcess(plan, measureChunks(plan, ctx, frameCtx, instructions))) {
+            if (direct && firstDirect == null) {
+                firstDirect = plan;
+            }
+            if (!splitter.addExcess(plan, splitter.measureChunks(plan, frameCtx))) {
                 break;
             }
         }
@@ -219,7 +231,7 @@ final class MethodSplitter {
         if (plan.trampoline) {
             new MethodSplitter(frameCtx, instructions).emitTrampoline(plan, classWriter, ctx, asm);
         } else {
-            new MethodSplitter(ctx, instructions).emitDirect(plan.starts, classWriter, asm);
+            new MethodSplitter(ctx, instructions).emitDirect(plan, classWriter, asm);
         }
     }
 
@@ -257,9 +269,8 @@ final class MethodSplitter {
         return method;
     }
 
-    // The exact bytecode size of each chunk of the plan.
-    private static int[] measureChunks(
-            Plan plan, Context ctx, Context frameCtx, List<CompilerInstruction> instructions) {
+    // The exact bytecode size of each method of the plan, except a trampoline's drivers.
+    private Map<String, Integer> measureMethods(Plan plan, Context frameCtx) {
         var recorder = new SizeRecorder();
         var splitter = new MethodSplitter(plan.trampoline ? frameCtx : ctx, instructions);
         if (plan.trampoline) {
@@ -270,15 +281,37 @@ final class MethodSplitter {
                     splitter.funcName,
                     methodTypeFor(splitter.type),
                     true,
-                    asm -> splitter.emitDirect(plan.starts, recorder, asm));
+                    asm -> splitter.emitDirect(plan, recorder, asm));
         }
+        return recorder.sizes;
+    }
+
+    private int[] measureChunks(Plan plan, Context frameCtx) {
+        var methodSizes = measureMethods(plan, frameCtx);
         int[] chunkSizes = new int[plan.starts.length];
         for (int k = 0; k < chunkSizes.length; k++) {
             // a direct split runs chunk 0 in the function's own method
-            String name = k == 0 && !plan.trampoline ? splitter.funcName : splitter.chunkName(k);
-            chunkSizes[k] = recorder.sizes.get(name);
+            chunkSizes[k] = methodSizes.get(k == 0 && !plan.trampoline ? funcName : chunkName(k));
         }
         return chunkSizes;
+    }
+
+    // The direct plan with the largest switch helpers that fit, or null if a method is still over
+    // the limit.
+    private Plan withSwitchGroups(Plan plan, Context frameCtx) {
+        int cases = 1;
+        for (var ins : instructions) {
+            if (ins.opcode() == CompilerOpCode.SWITCH) {
+                cases = Math.max(cases, ins.operandCount() - 1);
+            }
+        }
+        for (int size = Integer.highestOneBit(cases - 1); size > 1; size /= 2) {
+            var grouped = new Plan(plan.totalSize, false, plan.starts, null, size);
+            if (Collections.max(measureMethods(grouped, frameCtx).values()) <= MAX_CHUNK_SIZE) {
+                return grouped;
+            }
+        }
+        return null;
     }
 
     // Records how much each chunk over the limit exceeded its estimate; false if none is over.
@@ -350,6 +383,12 @@ final class MethodSplitter {
     }
 
     private boolean canSplitDirect() {
+        return directChunkSlots() <= MAX_METHOD_PARAMETER_SLOTS
+                && instructions.stream()
+                        .noneMatch(ins -> ins.opcode() == CompilerOpCode.TRY_CATCH_BLOCK);
+    }
+
+    private int directChunkSlots() {
         int slots = 2; // Memory, Instance
         for (ValType param : type.params()) {
             slots += slotCount(param);
@@ -357,9 +396,7 @@ final class MethodSplitter {
         for (ValType local : body.localTypes()) {
             slots += slotCount(local);
         }
-        return slots <= MAX_METHOD_PARAMETER_SLOTS
-                && instructions.stream()
-                        .noneMatch(ins -> ins.opcode() == CompilerOpCode.TRY_CATCH_BLOCK);
+        return slots;
     }
 
     // Chunk starts for a direct split, or null. A cut after a label ends a chunk with it.
@@ -708,29 +745,38 @@ final class MethodSplitter {
         return instructions.subList(starts[chunk], end);
     }
 
-    private void emitDirect(int[] starts, ClassVisitor classWriter, InstructionAdapter asm) {
+    private void emitDirect(Plan plan, ClassVisitor classWriter, InstructionAdapter asm) {
         var chunkType = directChunkType();
         emitLocalsDefaultInit(ctx, type, body, asm);
-        emitDirectChunk(starts, 0, chunkType, asm);
-        for (int k = 1; k < starts.length; k++) {
+        emitDirectChunk(plan, 0, chunkType, classWriter, asm);
+        for (int k = 1; k < plan.starts.length; k++) {
             int chunk = k;
             emitFunction(
                     classWriter,
                     chunkName(chunk),
                     chunkType,
                     true,
-                    chunkAsm -> emitDirectChunk(starts, chunk, chunkType, chunkAsm));
+                    chunkAsm -> emitDirectChunk(plan, chunk, chunkType, classWriter, chunkAsm));
         }
     }
 
     private void emitDirectChunk(
-            int[] starts, int chunk, MethodType chunkType, InstructionAdapter asm) {
+            Plan plan,
+            int chunk,
+            MethodType chunkType,
+            ClassVisitor classWriter,
+            InstructionAdapter asm) {
+        int[] starts = plan.starts;
         Map<Long, Label> stubs = new HashMap<>();
         Set<Long> stubsEmitted = new HashSet<>();
         for (var ins : chunkInstructions(starts, chunk)) {
             if (ins.opcode() == CompilerOpCode.SWITCH
                     && ins.operands().anyMatch(target -> labelChunk(starts, target) != chunk)) {
-                emitDirectSwitch(starts, chunk, ins, chunkType, stubs, stubsEmitted, asm);
+                if (isGrouped(plan, chunk, ins)) {
+                    emitGroupedDirectSwitch(plan, ins, chunkType, classWriter, asm);
+                } else {
+                    emitDirectSwitch(starts, chunk, ins, chunkType, stubs, stubsEmitted, asm);
+                }
             } else {
                 emitInstruction(ctx, labels, visitedTargets, ins, asm);
             }
@@ -769,6 +815,73 @@ final class MethodSplitter {
         }
     }
 
+    // A helper cannot jump back into the chunk, so every target must continue in another one.
+    private boolean isGrouped(Plan plan, int chunk, CompilerInstruction ins) {
+        return plan.groupSize > 0
+                && ins.operandCount() - 1 > plan.groupSize
+                // the helpers also take the selector
+                && directChunkSlots() < MAX_METHOD_PARAMETER_SLOTS
+                && ins.operands().allMatch(target -> chunkAfter(plan.starts, target) != chunk);
+    }
+
+    // The chunk with the code after the label.
+    private int chunkAfter(int[] starts, long label) {
+        return chunkOf(starts, labelPositions.get(label) + 1);
+    }
+
+    // The chunk picks a range of selectors, and the range's helper the chunk to call.
+    private void emitGroupedDirectSwitch(
+            Plan plan,
+            CompilerInstruction ins,
+            MethodType chunkType,
+            ClassVisitor classWriter,
+            InstructionAdapter asm) {
+        int cases = ins.operandCount() - 1;
+        int groups = (cases - 1) / plan.groupSize + 1;
+        int switchId = directSwitchId++;
+        int defaultChunk = chunkAfter(plan.starts, ins.operand(cases));
+        var helperType = chunkType.insertParameterTypes(0, int.class);
+        Label outside = new Label();
+        Label[] ranges = new Label[groups];
+        Arrays.setAll(ranges, g -> new Label());
+        asm.dup();
+        asm.iconst(Integer.numberOfTrailingZeros(plan.groupSize));
+        asm.ushr(INT_TYPE);
+        asm.tableswitch(0, groups - 1, outside, ranges);
+        for (int g = 0; g < groups; g++) {
+            int first = g * plan.groupSize;
+            int end = Math.min(first + plan.groupSize, cases);
+            String helper = "switch" + switchId + "_" + g + "_" + funcName;
+            asm.mark(ranges[g]);
+            emitDirectCall(helper, helperType, 0, asm);
+            emitFunction(
+                    classWriter,
+                    helper,
+                    helperType,
+                    true,
+                    helperAsm -> {
+                        Map<Integer, Label> stubs = new TreeMap<>();
+                        Label[] table = new Label[end - first];
+                        for (int i = first; i < end; i++) {
+                            table[i - first] =
+                                    stubs.computeIfAbsent(
+                                            chunkAfter(plan.starts, ins.operand(i)),
+                                            k -> new Label());
+                        }
+                        Label defaultLabel = stubs.computeIfAbsent(defaultChunk, k -> new Label());
+                        helperAsm.load(0, INT_TYPE);
+                        helperAsm.tableswitch(first, end - 1, defaultLabel, table);
+                        for (var stub : stubs.entrySet()) {
+                            helperAsm.mark(stub.getValue());
+                            emitDirectCall(chunkName(stub.getKey()), chunkType, 1, helperAsm);
+                        }
+                    });
+        }
+        asm.mark(outside);
+        asm.pop();
+        emitDirectChunkCall(defaultChunk, chunkType, asm);
+    }
+
     private Label directSwitchLabel(int[] starts, int chunk, long target, Map<Long, Label> stubs) {
         if (labelChunk(starts, target) == chunk) {
             return labels.get(target);
@@ -786,16 +899,22 @@ final class MethodSplitter {
     }
 
     private void emitDirectChunkCall(int chunk, MethodType chunkType, InstructionAdapter asm) {
+        emitDirectCall(chunkName(chunk), chunkType, 0, asm);
+    }
+
+    // Calls a chunk or a switch helper. The locals are firstSlot slots further than in a chunk.
+    private void emitDirectCall(
+            String method, MethodType methodType, int firstSlot, InstructionAdapter asm) {
         int paramCount = type.params().size();
         for (int i = 0; i < paramCount; i++) {
-            emitLoadValue(asm, ctx.localSlotIndex(i), localType(type, body, i));
+            emitLoadValue(asm, firstSlot + ctx.localSlotIndex(i), localType(type, body, i));
         }
-        asm.load(ctx.memorySlot(), OBJECT_TYPE);
-        asm.load(ctx.instanceSlot(), OBJECT_TYPE);
+        asm.load(firstSlot + ctx.memorySlot(), OBJECT_TYPE);
+        asm.load(firstSlot + ctx.instanceSlot(), OBJECT_TYPE);
         for (int i = paramCount; i < totalLocals; i++) {
-            emitLoadValue(asm, ctx.localSlotIndex(i), localType(type, body, i));
+            emitLoadValue(asm, firstSlot + ctx.localSlotIndex(i), localType(type, body, i));
         }
-        asm.invokestatic(chunkClass, chunkName(chunk), chunkType.toMethodDescriptorString(), false);
+        asm.invokestatic(chunkClass, method, methodType.toMethodDescriptorString(), false);
         asm.areturn(returnType);
     }
 

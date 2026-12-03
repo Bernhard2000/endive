@@ -82,6 +82,22 @@ mandatory cut. The switch sends a target in another chunk to a stub, `return chu
 that calls the chunk starting right after the target label. A final check rejects the plan if any
 switch target in another chunk is not the label that ends a chunk.
 
+A `br_table` with many targets can be over the limit by itself: each case takes 4 bytes in the table,
+and each stub loads all the locals. If measuring (see [Measuring a plan](#measuring-a-plan)) leaves
+no direct plan, the stubs move into helpers that each take a range of selectors:
+
+```java
+switch (selector >>> 8) {                               // 256 cases per helper
+    case 0: return switch0_0_func_7(selector, p0, m, i, l0, l1);
+    case 1: return switch0_1_func_7(selector, p0, m, i, l0, l1);
+    default: return chunk9_func_7(p0, m, i, l0, l1);    // the br_table's default
+}
+```
+
+The helpers are as large as possible, in powers of two, with every method within the limit. This
+needs every target of the switch to continue in another chunk, and one free argument slot for the
+selector. If it does not fit either, the function gets a trampoline split.
+
 Direct splits are not used for functions with a `try_table` (an exception range is per method), or
 whose parameters and locals need more than the JVM's 255 argument slots. Since no loop crosses a
 cut, the usual interruption checks on back edges are enough.
@@ -165,7 +181,8 @@ The planners estimate a chunk from the size of its instructions. They leave out 
 the call that ends a direct chunk, and the frame loads, stores and transitions of a trampoline
 chunk. So `plan` writes every chunk into a throwaway class (`SizeRecorder`) and reads its size. If
 a chunk is over the limit, the planner runs again with that chunk's estimate raised by what it
-missed, for up to 8 rounds. When there is no direct plan any more, a trampoline one is tried.
+missed, for up to 8 rounds. When there is no direct plan any more, the first one is tried with
+switch helpers, then a trampoline one.
 
 Drivers are measured the same way, for one group of chunks, then two, and so on until they all fit.
 
@@ -175,8 +192,9 @@ The sizes are exact, except that every `ldc` is counted in its 3-byte form.
 
 Chunk k of a function is the method `chunk<k>_<name>` in the function's `FuncGroup` class, where
 `<name>` is the function's own method name, for example `chunk3_func_42`. Sub-driver g is
-`driver<g>_<name>` in the same class. The names still end in `_<funcId>`, so
-`CompilerUtil.extractFuncId` returns the function's id for chunk and sub-driver frames too.
+`driver<g>_<name>` in the same class, and helper g of grouped switch s is `switch<s>_<g>_<name>`. The
+names still end in `_<funcId>`, so `CompilerUtil.extractFuncId` returns the function's id for their
+frames too.
 
 ## Costs and limitations
 
@@ -185,8 +203,8 @@ Chunk k of a function is the method `chunk<k>_<name>` in the function's `FuncGro
 - **Run time:** a trampoline transition costs a return to the driver, a `tableswitch`, a call, and
   the loads and stores of the locals the chunk touches.
 - **Stack depth:** a direct split adds one JVM frame for each chunk a call passes through, and a
-  trampoline adds one for the driver, two with sub-drivers. Deep recursion overflows the JVM stack
-  sooner.
+  trampoline adds one for the driver, two with sub-drivers. A switch helper adds one. Deep recursion
+  overflows the JVM stack sooner.
 - **Sub-drivers cost a call.** A jump to a chunk of another group returns to the function's method,
   which calls the other sub-driver. With the default limit only functions over about 500 chunks
   have sub-drivers.
@@ -194,7 +212,8 @@ Chunk k of a function is the method `chunk<k>_<name>` in the function's `FuncGro
   not JIT-compiled.
 - **Not splittable:** functions with reference-typed parameters, results or locals; a long run of
   code with no label in it (such as the synthetic function in `MethodTooLargeTest`); and a single
-  `br_table` larger than a chunk (such as CPython's `_PyUnicode_ToNumeric`).
+  `br_table` larger than a chunk (such as CPython's `_PyUnicode_ToNumeric`), unless a direct split
+  can use switch helpers.
 - **Constants** (`MethodSplitter`, not configurable): 200 instructions, 8 `br_table` targets, 8
   spilled values, 4096 chunks, 64 and 10 bytes of estimated chunk overhead, and 8 planning rounds.
 

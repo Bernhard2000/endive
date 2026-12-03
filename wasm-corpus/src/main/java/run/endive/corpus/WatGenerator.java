@@ -106,6 +106,15 @@ public final class WatGenerator {
                         "inLoop", inLoop));
     }
 
+    public static String directSplitSwitch(int cases) {
+        return render(
+                "/run/endive/corpus/direct_split_switch.wat",
+                Map.of(
+                        "arms", range(cases, i -> i),
+                        "targets", range(cases, i -> i == 255 || i == 512 ? 0 : i),
+                        "default", cases));
+    }
+
     /** One v128 op of the kind binary, unary, ternary, shift or test: run(a0, a1, ..., count). */
     public static String simdOp(String op, String kind) {
         return render("/run/endive/corpus/simd_op.wat", Map.of("op", op, "kind", kind));
